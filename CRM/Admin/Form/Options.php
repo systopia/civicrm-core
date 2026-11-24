@@ -35,7 +35,7 @@ class CRM_Admin_Form_Options extends CRM_Admin_Form {
   /**
    * The option group name in display format (capitalized, without underscores...etc)
    *
-   * @var array
+   * @var string
    */
   protected $_gLabel;
 
@@ -339,6 +339,7 @@ class CRM_Admin_Form_Options extends CRM_Admin_Form {
       'case_status',
       'encounter_medium',
       'case_type',
+      'contribution_status',
       'payment_instrument',
       'communication_style',
       'soft_credit_type',
@@ -490,17 +491,20 @@ class CRM_Admin_Form_Options extends CRM_Admin_Form {
       $fieldValues = ['option_group_id' => $this->_gid];
       CRM_Utils_Weight::delWeight('CRM_Core_DAO_OptionValue', $this->_id, $fieldValues);
 
-      if (CRM_Core_BAO_OptionValue::deleteRecord(['id' => $this->_id])) {
-        if ($this->_gName == 'phone_type') {
-          CRM_Core_BAO_Phone::setOptionToNull($this->_defaultValues['value'] ?? NULL);
-        }
-
-        CRM_Core_Session::setStatus(ts('Selected %1 type has been deleted.', [1 => $this->_gLabel]), ts('Record Deleted'), 'success');
+      try {
+        CRM_Core_BAO_OptionValue::deleteRecord(['id' => $this->_id]);
       }
-      else {
+      catch (CRM_Core_Exception $e) {
         CRM_Core_Session::setStatus(ts('Selected %1 type has not been deleted.', [1 => $this->_gLabel]), ts('Sorry'), 'error');
         CRM_Utils_Weight::correctDuplicateWeights('CRM_Core_DAO_OptionValue', $fieldValues);
+        return;
       }
+
+      if ($this->_gName == 'phone_type') {
+        CRM_Core_BAO_Phone::setOptionToNull($this->_defaultValues['value'] ?? NULL);
+      }
+
+      CRM_Core_Session::setStatus(ts('Selected %1 type has been deleted.', [1 => $this->_gLabel]), ts('Record Deleted'), 'success');
     }
     else {
       $params = $this->getSubmittedValues();
@@ -527,7 +531,7 @@ class CRM_Admin_Form_Options extends CRM_Admin_Form {
       );
       $optionValue = CRM_Core_OptionValue::addOptionValue($params, $this->_gName, $this->_action, $this->_id);
 
-      CRM_Core_Session::setStatus(ts('The %1 \'%2\' has been saved.', [
+      CRM_Core_Session::setStatus(ts("The %1 '%2' has been saved.", [
         1 => $this->_gLabel,
         2 => $optionValue->label,
       ]), ts('Saved'), 'success');

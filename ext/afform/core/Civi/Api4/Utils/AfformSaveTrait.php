@@ -35,7 +35,7 @@ trait AfformSaveTrait {
     \CRM_Utils_Hook::pre($orig ? 'edit' : 'create', 'Afform', NULL, $item);
 
     // FIXME validate all field data.
-    $item = _afform_fields_filter($item);
+    $item = _afform_fields_filter($item, $this->getCheckPermissions());
 
     // Create or update aff.html.
     if (isset($item['layout'])) {
@@ -80,7 +80,7 @@ trait AfformSaveTrait {
     }
 
     if (Utils::shouldClearMenuCache($item, $orig ?? [])) {
-      \CRM_Core_Menu::clear();
+      \Civi::router()->clear();
     }
 
     $item['module_name'] = _afform_angular_module_name($item['name'], 'camel');

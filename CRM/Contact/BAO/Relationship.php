@@ -1,12 +1,13 @@
 <?php
+use Civi\Core\Attribute\CiviEventListener;
 /*
- +--------------------------------------------------------------------+
- | Copyright CiviCRM LLC. All rights reserved.                        |
- |                                                                    |
- | This work is published under the GNU AGPLv3 license with some      |
- | permitted exceptions and without any warranty. For full license    |
- | and copyright information, see https://civicrm.org/licensing       |
- +--------------------------------------------------------------------+
++--------------------------------------------------------------------+
+| Copyright CiviCRM LLC. All rights reserved.                        |
+|                                                                    |
+| This work is published under the GNU AGPLv3 license with some      |
+| permitted exceptions and without any warranty. For full license    |
+| and copyright information, see https://civicrm.org/licensing       |
++--------------------------------------------------------------------+
  */
 
 use Civi\Api4\Event\AuthorizeRecordEvent;
@@ -18,7 +19,7 @@ use Civi\Api4\Relationship;
 /**
  * Class CRM_Contact_BAO_Relationship.
  */
-class CRM_Contact_BAO_Relationship extends CRM_Contact_DAO_Relationship implements \Civi\Core\HookInterface {
+class CRM_Contact_BAO_Relationship extends CRM_Contact_DAO_Relationship {
 
   /**
    * Various constants to indicate different type of relationships.
@@ -365,19 +366,6 @@ class CRM_Contact_BAO_Relationship extends CRM_Contact_DAO_Relationship implemen
   }
 
   /**
-   * Check if there is data to create the object.
-   *
-   * @param array $params
-   *
-   * @deprecated
-   * @return bool
-   */
-  public static function dataExists($params) {
-    CRM_Core_Error::deprecatedFunctionWarning('obsolete');
-    return (isset($params['contact_check']) && is_array($params['contact_check']));
-  }
-
-  /**
    * Get get list of relationship type based on the contact type.
    *
    * @param int $contactId
@@ -426,10 +414,6 @@ class CRM_Contact_BAO_Relationship extends CRM_Contact_DAO_Relationship implemen
 
         if ($contact->find(TRUE)) {
           $otherContactType = $contact->contact_type;
-          //CRM-5125 for contact subtype specific relationshiptypes
-          if ($contact->contact_sub_type) {
-            $otherContactSubType = $contact->contact_sub_type;
-          }
         }
       }
     }
@@ -574,6 +558,7 @@ class CRM_Contact_BAO_Relationship extends CRM_Contact_DAO_Relationship implemen
    * @param \Civi\Core\Event\PreEvent $event
    * @throws CRM_Core_Exception
    */
+  #[CiviEventListener(event: 'hook_civicrm_pre::{self}')]
   public static function self_hook_civicrm_pre(\Civi\Core\Event\PreEvent $event) {
     if ($event->action === 'delete' && $event->id) {
       self::clearCurrentEmployer($event->id, CRM_Core_Action::DELETE);
@@ -585,6 +570,7 @@ class CRM_Contact_BAO_Relationship extends CRM_Contact_DAO_Relationship implemen
    * @param \Civi\Core\Event\PostEvent $event
    * @throws CRM_Core_Exception
    */
+  #[CiviEventListener(event: 'hook_civicrm_post::{self}')]
   public static function self_hook_civicrm_post(\Civi\Core\Event\PostEvent $event) {
     if ($event->action === 'delete' && $event->id) {
       if (CRM_Core_Permission::access('CiviMember')) {
@@ -709,32 +695,6 @@ class CRM_Contact_BAO_Relationship extends CRM_Contact_DAO_Relationship implemen
       }
     }
     return FALSE;
-  }
-
-  /**
-   * This function does the validtion for valid relationship.
-   *
-   * @param array $params
-   *   This array contains the values there are subitted by the form.
-   * @param array $ids
-   *   The array that holds all the db ids.
-   * @param int $contactId
-   *   This is contact id for adding relationship.
-   *
-   * @deprecated
-   *
-   * @return string
-   */
-  public static function checkValidRelationship($params, $ids, $contactId) {
-    $errors = '';
-    CRM_Core_Error::deprecatedFunctionWarning('no alternative');
-    // function to check if the relationship selected is correct
-    // i.e. employer relationship can exit between Individual and Organization (not between Individual and Individual)
-    if (!CRM_Contact_BAO_Relationship::checkRelationshipType($params['contact_id_a'], $params['contact_id_b'],
-      $params['relationship_type_id'])) {
-      $errors = 'Please select valid relationship between these two contacts.';
-    }
-    return $errors;
   }
 
   /**
@@ -1613,7 +1573,7 @@ contact_id_a IN ( %1 ) OR contact_id_b IN ( %1 ) AND id IN (" . implode(',', $re
   }
 
   /**
-   * Get Current Employer for Contact.
+   * @deprecated since 6.22 will be removed around 6.28
    *
    * @param array $contactIds
    *   Contact Ids.
@@ -1622,6 +1582,7 @@ contact_id_a IN ( %1 ) OR contact_id_b IN ( %1 ) AND id IN (" . implode(',', $re
    *   array of the current employer
    */
   public static function getCurrentEmployer($contactIds) {
+    CRM_Core_Error::deprecatedFunctionWarning();
     $contacts = implode(',', $contactIds);
 
     $query = "
@@ -1645,8 +1606,8 @@ WHERE id IN ( {$contacts} )
    *
    * @param int $contactID
    *   contact id whose permissioned contacts are to be found.
-   * @param int $relTypeId
-   *   one or more relationship type id's.
+   * @param string|int $relTypeId
+   *   One relationship type id or a comma-separated list of them.
    * @param string $name
    * @param string $contactType
    *
@@ -1659,10 +1620,8 @@ WHERE id IN ( {$contacts} )
     $relationshipTypeClause = $contactTypeClause = '';
 
     if ($relTypeId) {
-      // @todo relTypeId is only ever passed in as an int. Change this to reflect that -
-      // probably being overly conservative by not doing so but working on stable release.
       $relationshipTypeClause = 'AND cr.relationship_type_id IN (%2) ';
-      $args[2] = [$relTypeId, 'String'];
+      $args[2] = [$relTypeId, 'CommaSeparatedIntegers'];
     }
 
     if ($contactType) {
@@ -2231,6 +2190,8 @@ SELECT count(*)
       $extraneousIncomingKeys = [
         'membership_type_id.relationship_type_id',
         'membership_type_id.relationship_direction',
+        'owner_membership_id.contact_id',
+        'owner_contact_id',
         'inheriting_membership_ids',
         'inheriting_contact_ids',
         'relationship_type_ids',
@@ -2329,6 +2290,7 @@ SELECT count(*)
    * Check related contact access.
    * @see \Civi\Api4\Utils\CoreUtil::checkAccessRecord
    */
+  #[CiviEventListener(event: 'civi.api4.authorizeRecord::{self}')]
   public static function self_civi_api4_authorizeRecord(AuthorizeRecordEvent $e): void {
     $record = $e->getRecord();
     $userID = $e->getUserID();
@@ -2337,14 +2299,27 @@ SELECT count(*)
     // which is different from relationship id
     $relationshipID = $record['relationship_id'] ?? $record['id'] ?? NULL;
 
-    // Delegate relationship permissions to contacts a & b
-    foreach (['a', 'b'] as $ab) {
-      if (empty($record["contact_id_$ab"]) && !empty($relationshipID)) {
-        $record["contact_id_$ab"] = CRM_Core_DAO::getFieldValue(__CLASS__, $relationshipID, "contact_id_$ab");
+    // Delegate relationship permissions to contacts a & b (both stored and new)
+    $contactsToCheck = [];
+    if (!empty($relationshipID)) {
+      foreach (['a', 'b'] as $ab) {
+        $stored = CRM_Core_DAO::getFieldValue(__CLASS__, $relationshipID, "contact_id_$ab");
+        if ($stored) {
+          $contactsToCheck[] = (int) $stored;
+        }
       }
-      if (!empty($record["contact_id_$ab"]) && !\Civi\Api4\Utils\CoreUtil::checkAccessDelegated('Contact', $delegateAction, ['id' => $record["contact_id_$ab"]], $userID)) {
+    }
+    foreach (['a', 'b'] as $ab) {
+      if (!empty($record["contact_id_$ab"])) {
+        $contactsToCheck[] = (int) $record["contact_id_$ab"];
+      }
+    }
+
+    $contactsToCheck = array_unique($contactsToCheck);
+    foreach ($contactsToCheck as $cid) {
+      if (!\Civi\Api4\Utils\CoreUtil::checkAccessDelegated('Contact', $delegateAction, ['id' => $cid], $userID)) {
         $e->setAuthorized(FALSE);
-        break;
+        return;
       }
     }
   }

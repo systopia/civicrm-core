@@ -137,8 +137,8 @@ class CRM_Admin_Form_OptionGroup extends CRM_Admin_Form {
         $params['id'] = $this->_id;
       }
 
-      $optionGroup = CRM_Core_BAO_OptionGroup::add($params);
-      CRM_Core_Session::setStatus(ts('The Option Group \'%1\' has been saved.', [1 => $optionGroup->title]), ts('Saved'), 'success');
+      $optionGroup = CRM_Core_BAO_OptionGroup::writeRecord($params);
+      CRM_Core_Session::setStatus(ts("The Option Group '%1' has been saved.", [1 => $optionGroup->title]), ts('Saved'), 'success');
     }
   }
 

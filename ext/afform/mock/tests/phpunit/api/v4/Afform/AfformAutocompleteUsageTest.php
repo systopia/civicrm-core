@@ -1,6 +1,7 @@
 <?php
 namespace api\v4\Afform;
 
+use Civi\API\Exception\UnauthorizedException;
 use Civi\Api4\Afform;
 use Civi\Api4\Contact;
 use Civi\Api4\OptionValue;
@@ -91,7 +92,7 @@ EOHTML;
       $this->fail();
     }
     catch (\CRM_Core_Exception $e) {
-      $this->assertEquals('Illegal value for Existing Individual.', $e->getMessage());
+      $this->assertSame('Illegal value for Existing Individual.', $e->getMessage());
     }
 
     // Submit with a valid ID, it should work
@@ -204,7 +205,7 @@ EOHTML;
       $this->fail();
     }
     catch (\CRM_Core_Exception $e) {
-      $this->assertEquals('Illegal value for test_af_fields: contact_ref.', $e->getMessage());
+      $this->assertSame('Illegal value for test_af_fields: contact_ref.', $e->getMessage());
     }
 
     // Submit with a valid ID, it should work
@@ -310,7 +311,7 @@ EOHTML;
       $this->fail();
     }
     catch (\CRM_Core_Exception $e) {
-      $this->assertEquals('Illegal value for test_address_fields: contact_ref.', $e->getMessage());
+      $this->assertSame('Illegal value for test_address_fields: contact_ref.', $e->getMessage());
     }
 
     // Submit with a valid ID, it should work
@@ -424,13 +425,13 @@ EOHTML;
     // Autocompleting with the letter "l" will give 2 matches: Blue & Yellow
     $result = OptionValue::autocomplete()
       ->setFormName('afform:' . $this->formName)
-      ->setFieldName('test_activity_search_display:Activity_ActivityContact_Contact_01.test_af_autocomplete_search.select_auto')
+      ->setFieldName('test_activity_search.test_activity_search_display:Activity_ActivityContact_Contact_01.test_af_autocomplete_search.select_auto')
       ->setInput('l')
       ->execute();
 
     $this->assertCount(2, $result);
-    $this->assertEquals('Blue', $result[0]['label']);
-    $this->assertEquals('Yellow', $result[1]['label']);
+    $this->assertSame('Blue', $result[0]['label']);
+    $this->assertSame('Yellow', $result[1]['label']);
   }
 
   /**
@@ -482,6 +483,41 @@ EOHTML;
       ->execute();
     $this->assertCount(1, $result);
     $this->assertEquals($prefix . ' Normal Event', $result[0]['label']);
+  }
+
+  /**
+   * A field that skips permission checks does so only for the entity it refers to
+   */
+  public function testFieldSecurityDoesNotApplyToOtherEntities(): void {
+    $marker = uniqid(__FUNCTION__);
+    $this->createTestRecord('Individual', ['first_name' => 'A', 'last_name' => $marker]);
+    $this->createTestRecord('Group', ['title' => $marker]);
+
+    $layout = <<<EOHTML
+<af-form ctrl="afform">
+  <af-entity type="Activity" name="Activity1" actions="{create: true, update: false}" security="RBAC" />
+  <fieldset af-fieldset="Activity1">
+    <af-field name="subject" />
+    <af-field name="source_contact_id" defn="{security: 'FBAC'}" />
+  </fieldset>
+</af-form>
+EOHTML;
+    $this->useValues([
+      'layout' => $layout,
+      'permission' => \CRM_Core_Permission::ALWAYS_ALLOW_PERMISSION,
+    ]);
+    \CRM_Core_Config::singleton()->userPermissionTemp = new \CRM_Core_Permission_Temp();
+    \CRM_Core_Config::singleton()->userPermissionClass->permissions = [];
+
+    $autocompleteThroughField = fn(string $entity) => civicrm_api4($entity, 'autocomplete', [
+      'formName' => 'afform:' . $this->formName,
+      'fieldName' => 'Activity1:source_contact_id',
+      'input' => $marker,
+    ]);
+    $this->assertCount(1, $autocompleteThroughField('Contact'));
+
+    $this->expectException(UnauthorizedException::class);
+    $autocompleteThroughField('Group');
   }
 
 }

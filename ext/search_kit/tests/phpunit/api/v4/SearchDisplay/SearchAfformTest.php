@@ -1,7 +1,7 @@
 <?php
 namespace api\v4\SearchDisplay;
 
-use Civi\Api4\Action\Afform\Save;
+use Civi\API\Exception\UnauthorizedException;
 use Civi\Api4\Afform;
 use Civi\Api4\Contact;
 use Civi\Api4\Email;
@@ -31,6 +31,7 @@ class SearchAfformTest extends \PHPUnit\Framework\TestCase implements HeadlessIn
   }
 
   public function tearDown(): void {
+    \CRM_Core_Config::singleton()->userPermissionClass->permissions = NULL;
     Afform::revert(FALSE)->addWhere('has_local', '=', TRUE)->execute();
     $this->conditionallyDeleteTestRecords();
     parent::tearDown();
@@ -325,12 +326,12 @@ class SearchAfformTest extends \PHPUnit\Framework\TestCase implements HeadlessIn
 
     // This filter will not work because the search display is not within an <af-field>
     $params['savedSearch'] = 'TestSearchForPhone';
-    $params['filters'] = ['location_type_id' => 1];
+    $params['filters'] = ['location_type_id' => $this->getLocationTypeID('Home')];
     $result = civicrm_api4('SearchDisplay', 'run', $params);
     $this->assertCount(4, $result);
 
     $params['savedSearch'] = 'TestSearchForEmail';
-    $params['filters'] = ['location_type_id' => 1, 'contact_id.display_name' => __FUNCTION__];
+    $params['filters'] = ['location_type_id' => $this->getLocationTypeID('Home'), 'contact_id.display_name' => __FUNCTION__];
     $result = civicrm_api4('SearchDisplay', 'run', $params);
     $this->assertCount(1, $result);
 
@@ -341,7 +342,7 @@ class SearchAfformTest extends \PHPUnit\Framework\TestCase implements HeadlessIn
 
     // No filters will work; they are in the fieldset belonging to the non-default display
     $params['savedSearch'] = 'TestContactEmailSearch';
-    $params['filters'] = ['source' => 'afform_multi_test', 'Contact_Email_contact_id_01.location_type_id' => 1];
+    $params['filters'] = ['source' => 'afform_multi_test', 'Contact_Email_contact_id_01.location_type_id' => $this->getLocationTypeID('Home')];
     $result = civicrm_api4('SearchDisplay', 'run', $params);
     $this->assertGreaterThanOrEqual(3, $result->count());
 
@@ -349,6 +350,140 @@ class SearchAfformTest extends \PHPUnit\Framework\TestCase implements HeadlessIn
     $params['display'] = 'TestContactEmailDisplay';
     $result = civicrm_api4('SearchDisplay', 'run', $params);
     $this->assertCount(1, $result);
+  }
+
+  /**
+   * With the same display placed twice on a form, a request cannot replace the
+   * literal filter values from the markup with its own.
+   */
+  public function testLiteralFiltersWithTwoInstances(): void {
+    foreach (['allowed_a', 'allowed_b', 'hidden'] as $source) {
+      $this->createTestRecord('Individual', ['last_name' => __FUNCTION__, 'source' => $source], $source);
+    }
+    SavedSearch::create(FALSE)
+      ->setValues([
+        'name' => 'TestTwoInstances',
+        'label' => 'TestTwoInstances',
+        'api_entity' => 'Contact',
+        'api_params' => [
+          'version' => 4,
+          'select' => ['id', 'source'],
+          'where' => [['last_name', '=', __FUNCTION__]],
+        ],
+      ])
+      ->addChain('display', SearchDisplay::create(FALSE)->setValues([
+        'saved_search_id' => '$id',
+        'name' => 'TestTwoInstancesDisplay',
+        'label' => 'TestTwoInstancesDisplay',
+        'type' => 'table',
+        'acl_bypass' => TRUE,
+        'settings' => [
+          'limit' => 20,
+          'pager' => TRUE,
+          'columns' => [['key' => 'source', 'label' => 'Source', 'type' => 'field']],
+        ],
+      ]))
+      ->execute();
+    $layout = '<div>'
+      . '<crm-search-display-table search-name="TestTwoInstances" display-name="TestTwoInstancesDisplay" filters="{source: \'allowed_a\'}"></crm-search-display-table>'
+      . '<crm-search-display-table search-name="TestTwoInstances" display-name="TestTwoInstancesDisplay" filters="{source: \'allowed_b\'}"></crm-search-display-table>'
+      . '</div>';
+    Afform::create(FALSE)
+      ->setLayoutFormat('html')
+      ->setValues([
+        'name' => 'testTwoInstancesForm',
+        'title' => 'Two instances',
+        'type' => 'search',
+        'permission' => \CRM_Core_Permission::ALWAYS_ALLOW_PERMISSION,
+        'layout' => $layout,
+      ])
+      ->execute();
+    \CRM_Core_Config::singleton()->userPermissionClass->permissions = [];
+
+    $params = [
+      'return' => 'page:1',
+      'savedSearch' => 'TestTwoInstances',
+      'display' => 'TestTwoInstancesDisplay',
+      'afform' => 'testTwoInstancesForm',
+    ];
+    foreach (['allowed_a', 'allowed_b'] as $source) {
+      $result = civicrm_api4('SearchDisplay', 'run', $params + ['filters' => ['source' => $source]]);
+      $this->assertSame([$source], array_column(array_column((array) $result, 'data'), 'source'));
+    }
+    foreach ([['source' => 'hidden'], []] as $filters) {
+      try {
+        civicrm_api4('SearchDisplay', 'run', $params + ['filters' => $filters]);
+        $this->fail('Expected the request to be refused');
+      }
+      catch (UnauthorizedException $e) {
+        $this->assertStringContainsString('do not match any instance', $e->getMessage());
+      }
+    }
+  }
+
+  public static function instanceOrderProvider(): array {
+    return ['broad instance first' => [TRUE], 'narrow instance first' => [FALSE]];
+  }
+
+  /**
+   * With the same display placed twice, where one instance's literal filters
+   * are a subset of the other's, each instance keeps its own filters.
+   *
+   * @dataProvider instanceOrderProvider
+   */
+  public function testLiteralFiltersWithSubsetInstance(bool $broadFirst): void {
+    $contactIds = [];
+    foreach (['wanted', 'other'] as $source) {
+      $contactIds[$source] = $this->createTestRecord('Individual', ['last_name' => __FUNCTION__, 'first_name' => 'Fx', 'source' => $source])['id'];
+    }
+    SavedSearch::create(FALSE)
+      ->setValues([
+        'name' => 'TestSubsetInstance',
+        'label' => 'TestSubsetInstance',
+        'api_entity' => 'Contact',
+        'api_params' => [
+          'version' => 4,
+          'select' => ['id'],
+          'where' => [['last_name', '=', __FUNCTION__]],
+        ],
+      ])
+      ->addChain('display', SearchDisplay::create(FALSE)->setValues([
+        'saved_search_id' => '$id',
+        'name' => 'TestSubsetInstanceDisplay',
+        'label' => 'TestSubsetInstanceDisplay',
+        'type' => 'table',
+        'acl_bypass' => TRUE,
+        'settings' => [
+          'limit' => 20,
+          'pager' => TRUE,
+          'columns' => [['key' => 'id', 'label' => 'Id', 'type' => 'field']],
+        ],
+      ]))
+      ->execute();
+    $broad = '<crm-search-display-table search-name="TestSubsetInstance" display-name="TestSubsetInstanceDisplay" filters="{first_name: \'Fx\'}"></crm-search-display-table>';
+    $narrow = '<crm-search-display-table search-name="TestSubsetInstance" display-name="TestSubsetInstanceDisplay" filters="{first_name: \'Fx\', source: \'wanted\'}"></crm-search-display-table>';
+    Afform::create(FALSE)
+      ->setLayoutFormat('html')
+      ->setValues([
+        'name' => 'testSubsetInstanceForm',
+        'title' => 'Subset instance',
+        'type' => 'search',
+        'permission' => \CRM_Core_Permission::ALWAYS_ALLOW_PERMISSION,
+        'layout' => '<div>' . ($broadFirst ? $broad . $narrow : $narrow . $broad) . '</div>',
+      ])
+      ->execute();
+    \CRM_Core_Config::singleton()->userPermissionClass->permissions = [];
+
+    $params = [
+      'return' => 'page:1',
+      'savedSearch' => 'TestSubsetInstance',
+      'display' => 'TestSubsetInstanceDisplay',
+      'afform' => 'testSubsetInstanceForm',
+    ];
+    $narrowRows = civicrm_api4('SearchDisplay', 'run', $params + ['filters' => ['first_name' => 'Fx', 'source' => 'wanted']]);
+    $this->assertSame([$contactIds['wanted']], array_column((array) $narrowRows, 'key'));
+    $broadRows = civicrm_api4('SearchDisplay', 'run', $params + ['filters' => ['first_name' => 'Fx']]);
+    $this->assertCount(2, $broadRows);
   }
 
   public function testSearchReferencesToAfform(): void {
@@ -410,7 +545,7 @@ class SearchAfformTest extends \PHPUnit\Framework\TestCase implements HeadlessIn
     // The display should now have one reference (the Afform)
     $refs = CoreUtil::getRefCount('SearchDisplay', $display['id']);
     $this->assertCount(1, $refs);
-    $this->assertEquals('Afform', $refs[0]['type']);
+    $this->assertSame('Afform', $refs[0]['type']);
 
     // Create an afform that uses the search default display
     Afform::create(FALSE)
@@ -427,12 +562,12 @@ class SearchAfformTest extends \PHPUnit\Framework\TestCase implements HeadlessIn
     // The search should now have three references (its display + 2 Afforms)
     $refs = CoreUtil::getRefCount('SavedSearch', $search['id']);
     $this->assertCount(2, $refs);
-    $this->assertEquals(2, array_column($refs, 'count', 'type')['Afform']);
+    $this->assertSame(2, array_column($refs, 'count', 'type')['Afform']);
 
     // The display should still have one reference (the Afform)
     $refs = CoreUtil::getRefCount('SearchDisplay', $display['id']);
     $this->assertCount(1, $refs);
-    $this->assertEquals('Afform', $refs[0]['type']);
+    $this->assertSame('Afform', $refs[0]['type']);
 
     SearchDisplay::delete(FALSE)
       ->addWhere('name', '=', 'TestDisplayToDelete')
@@ -524,7 +659,7 @@ class SearchAfformTest extends \PHPUnit\Framework\TestCase implements HeadlessIn
     $params['filters']['is_active'] = FALSE;
     $result = civicrm_api4('SearchDisplay', 'run', $params);
     $this->assertCount(1, $result);
-    $this->assertEquals('c', $result[0]['columns'][0]['val']);
+    $this->assertSame('c', $result[0]['columns'][0]['val']);
 
     // Because the 2 displays share a fieldset, the filter field should work on both
     $params = $baseParams;
@@ -532,7 +667,7 @@ class SearchAfformTest extends \PHPUnit\Framework\TestCase implements HeadlessIn
     $params['filters']['label'] = 'b';
     $result = civicrm_api4('SearchDisplay', 'run', $params);
     $this->assertCount(1, $result);
-    $this->assertEquals('b', $result[0]['columns'][0]['val']);
+    $this->assertSame('b', $result[0]['columns'][0]['val']);
 
     $params = $baseParams;
     $params['filters']['is_active'] = FALSE;
@@ -628,8 +763,8 @@ class SearchAfformTest extends \PHPUnit\Framework\TestCase implements HeadlessIn
     $result = civicrm_api4('SearchDisplay', 'run', $params);
     $this->assertCount(5, $result);
     $this->assertNull($result[0]['data']['Contact_ActivityContact_Activity_01.subject']);
-    $this->assertEquals('Activity 2', $result[1]['data']['Contact_ActivityContact_Activity_01.subject']);
-    $this->assertEquals('Activity 3', $result[2]['data']['Contact_ActivityContact_Activity_01.subject']);
+    $this->assertSame('Activity 2', $result[1]['data']['Contact_ActivityContact_Activity_01.subject']);
+    $this->assertSame('Activity 3', $result[2]['data']['Contact_ActivityContact_Activity_01.subject']);
     $this->assertNull($result[3]['data']['Contact_ActivityContact_Activity_01.subject']);
     $this->assertNull($result[4]['data']['Contact_ActivityContact_Activity_01.subject']);
 
@@ -638,7 +773,7 @@ class SearchAfformTest extends \PHPUnit\Framework\TestCase implements HeadlessIn
     $result = civicrm_api4('SearchDisplay', 'run', $params);
     $this->assertCount(5, $result);
     $this->assertNull($result[0]['data']['Contact_ActivityContact_Activity_01.subject']);
-    $this->assertEquals('Activity 2', $result[1]['data']['Contact_ActivityContact_Activity_01.subject']);
+    $this->assertSame('Activity 2', $result[1]['data']['Contact_ActivityContact_Activity_01.subject']);
     $this->assertNull($result[2]['data']['Contact_ActivityContact_Activity_01.subject']);
     $this->assertNull($result[3]['data']['Contact_ActivityContact_Activity_01.subject']);
     $this->assertNull($result[4]['data']['Contact_ActivityContact_Activity_01.subject']);
@@ -652,8 +787,139 @@ class SearchAfformTest extends \PHPUnit\Framework\TestCase implements HeadlessIn
     $params['filters'] = ['Contact_ActivityContact_Activity_01.status_id' => [2]];
     $result = civicrm_api4('SearchDisplay', 'run', $params);
     $this->assertCount(2, $result);
-    $this->assertEquals('Activity 2', $result[0]['data']['Contact_ActivityContact_Activity_01.subject']);
-    $this->assertEquals('Activity 3', $result[1]['data']['Contact_ActivityContact_Activity_01.subject']);
+    $this->assertSame('Activity 2', $result[0]['data']['Contact_ActivityContact_Activity_01.subject']);
+    $this->assertSame('Activity 3', $result[1]['data']['Contact_ActivityContact_Activity_01.subject']);
+  }
+
+  /**
+   * Test that a search display in an Afform with joined entities works for a user
+   * with limited permissions (e.g. 'view all contacts') without throwing
+   * authorization errors for Entity::getActions or omitting joined info.
+   */
+  public function testLockedDownSearchWithJoinedInfo(): void {
+    $contact = $this->createTestRecord('Individual', [
+      'first_name' => 'Alice',
+      'last_name' => 'Wonderland',
+    ]);
+    $this->createTestRecord('Address', [
+      'contact_id' => $contact['id'],
+      'street_address' => '123 Rabbit Hole',
+    ]);
+    $this->createTestRecord('Phone', [
+      'contact_id' => $contact['id'],
+      'phone' => '555-1234',
+    ]);
+    $this->createTestRecord('Email', [
+      'contact_id' => $contact['id'],
+      'email' => 'alice@wonderland.org',
+    ]);
+
+    $this->createTestRecord('SavedSearch', [
+      'name' => 'Locked_Down_Search',
+      'label' => 'Locked Down Search',
+      'api_entity' => 'Contact',
+      'api_params' => [
+        'version' => 4,
+        'select' => [
+          'id',
+          'display_name',
+          'Contact_Address_contact_id_01.street_address',
+          'Contact_Phone_contact_id_01.phone',
+          'Contact_Email_contact_id_01.email',
+        ],
+        'where' => [
+          ['id', '=', $contact['id']],
+        ],
+        'join' => [
+          [
+            'Address AS Contact_Address_contact_id_01',
+            'LEFT',
+            ['id', '=', 'Contact_Address_contact_id_01.contact_id'],
+          ],
+          [
+            'Phone AS Contact_Phone_contact_id_01',
+            'LEFT',
+            ['id', '=', 'Contact_Phone_contact_id_01.contact_id'],
+          ],
+          [
+            'Email AS Contact_Email_contact_id_01',
+            'LEFT',
+            ['id', '=', 'Contact_Email_contact_id_01.contact_id'],
+          ],
+        ],
+      ],
+    ]);
+
+    $this->createTestRecord('SearchDisplay', [
+      'name' => 'Locked_Down_Display',
+      'label' => 'Locked Down Display',
+      'saved_search_id.name' => 'Locked_Down_Search',
+      'type' => 'table',
+      'settings' => [
+        'columns' => [
+          [
+            'key' => 'display_name',
+            'label' => 'Display Name',
+            'type' => 'field',
+          ],
+          [
+            'key' => 'Contact_Address_contact_id_01.street_address',
+            'label' => 'Street Address',
+            'type' => 'field',
+          ],
+          [
+            'key' => 'Contact_Phone_contact_id_01.phone',
+            'label' => 'Phone',
+            'type' => 'field',
+          ],
+          [
+            'key' => 'Contact_Email_contact_id_01.email',
+            'label' => 'Email',
+            'type' => 'field',
+          ],
+        ],
+      ],
+      'acl_bypass' => FALSE,
+    ]);
+
+    $markup = <<<HTML
+      <div af-fieldset="">
+        <af-field name="display_name" />
+        <crm-search-display-table search-name="Locked_Down_Search" display-name="Locked_Down_Display"></crm-search-display-table>
+      </div>
+      HTML;
+
+    Afform::create(FALSE)
+      ->addValue('name', 'Locked_Down_Afform')
+      ->addValue('title', 'Locked Down Afform')
+      ->setLayoutFormat('html')
+      ->addValue('layout', $markup)
+      ->execute();
+
+    $logFile = \CRM_Core_Error::generateLogFileName('');
+    $logBefore = file_exists($logFile) ? file_get_contents($logFile) : '';
+
+    \CRM_Core_Config::singleton()->userPermissionClass->permissions = ['view all contacts'];
+
+    $result = civicrm_api4('SearchDisplay', 'run', [
+      'return' => 'page:1',
+      'savedSearch' => 'Locked_Down_Search',
+      'display' => 'Locked_Down_Display',
+      'afform' => 'Locked_Down_Afform',
+    ]);
+
+    $logAfter = file_get_contents($logFile);
+    $newLogs = substr($logAfter, strlen($logBefore));
+
+    $this->assertStringNotContainsString('API4 Request Authorization failed: Address::getActions', $newLogs);
+    $this->assertStringNotContainsString('API4 Request Authorization failed: Phone::getActions', $newLogs);
+    $this->assertStringNotContainsString('API4 Request Authorization failed: Email::getActions', $newLogs);
+
+    $this->assertCount(1, $result);
+    $this->assertSame('Alice Wonderland', $result[0]['data']['display_name']);
+    $this->assertSame('123 Rabbit Hole', $result[0]['data']['Contact_Address_contact_id_01.street_address']);
+    $this->assertSame('555-1234', $result[0]['data']['Contact_Phone_contact_id_01.phone']);
+    $this->assertSame('alice@wonderland.org', $result[0]['data']['Contact_Email_contact_id_01.email']);
   }
 
 }

@@ -169,9 +169,7 @@ WHERE  inst.report_id = %1";
       return FALSE;
     }
 
-    list($domainEmailName,
-      $domainEmailAddress
-      ) = CRM_Core_BAO_Domain::getNameAndEmail();
+    [$domainEmailName, $domainEmailAddress] = CRM_Core_BAO_Domain::getNameAndEmail();
 
     $params = ['id' => $instanceID];
     $instanceInfo = [];
@@ -209,7 +207,11 @@ WHERE  inst.report_id = %1";
     //Force a download and name the file using the current timestamp.
     $datetime = date('Ymd-Gi', $_SERVER['REQUEST_TIME']);
     CRM_Utils_System::setHttpHeader('Content-Disposition', 'attachment; filename=Report_' . $datetime . '.csv');
-    echo self::makeCsv($form, $rows);
+    $output = self::makeCsv($form, $rows);
+    if (CIVICRM_UF === 'UnitTests') {
+      throw new CRM_Core_Exception_PrematureExitException('csv output called', ['csv' => $output]);
+    }
+    echo $output;
     CRM_Utils_System::civiExit();
   }
 
@@ -313,6 +315,46 @@ WHERE  inst.report_id = %1";
       unset($arg[0], $arg[1], $arg[2]);
       return trim(CRM_Utils_Type::escape(implode('/', $arg), 'String'), '/');
     }
+  }
+
+  /**
+   * Check if user has permission to access a report instance.
+   *
+   * @param int $instanceId
+   * @param int|null $contactId
+   *
+   * @return bool
+   */
+  public static function checkInstancePermission(int $instanceId, ?int $contactId = NULL): bool {
+    if (!$instanceId || !CRM_Core_DAO::getFieldValue('CRM_Report_BAO_ReportInstance', $instanceId, 'id')) {
+      return FALSE;
+    }
+    if (CRM_Core_Permission::check('administer Reports', $contactId)) {
+      return TRUE;
+    }
+
+    $permission = CRM_Report_BAO_ReportInstance::getDbVal('permission', $instanceId);
+    $groupRole = CRM_Report_BAO_ReportInstance::getDbVal('grouprole', $instanceId);
+
+    $permsToCheck = [];
+    if (!empty($permission) && !str_starts_with($permission, '@report:') && $permission !== CRM_Core_Permission::ALWAYS_ALLOW_PERMISSION) {
+      $permsToCheck[] = $permission;
+    }
+    if (!empty($groupRole)) {
+      $rolePerms = [];
+      foreach ($groupRole as $role) {
+        $rolePerms[] = "has user role $role";
+      }
+      if ($rolePerms) {
+        $permsToCheck[] = $rolePerms;
+      }
+    }
+
+    if (empty($permsToCheck)) {
+      return TRUE;
+    }
+
+    return CRM_Core_Permission::check($permsToCheck, $contactId);
   }
 
   /**

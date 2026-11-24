@@ -15,13 +15,14 @@ namespace Civi\Api4\Utils;
 use Civi\API\Exception\UnauthorizedException;
 use Civi\API\Request;
 use Civi\Api4\Generic\AbstractAction;
+use Civi\Api4\Generic\Result;
 use Civi\Api4\Service\Schema\SchemaMap;
 use CRM_Core_DAO_AllCoreTables as AllCoreTables;
 
 class CoreUtil {
 
   public static function entityExists(string $entityName): bool {
-    return (bool) self::getInfoItem($entityName, 'name');
+    return isset(\Civi::service('action_object_provider')->getEntities()[$entityName]);
   }
 
   /**
@@ -81,7 +82,11 @@ class CoreUtil {
    * Returns TRUE if `entityName` is 'Contact', 'Individual', 'Organization' or 'Household'
    */
   public static function isContact(string $entityName): bool {
-    return $entityName === 'Contact' || in_array($entityName, \CRM_Contact_BAO_ContactType::basicTypes(TRUE), TRUE);
+    if ($entityName === 'Contact') {
+      return TRUE;
+    }
+    $contactTypes = \CRM_Contact_BAO_ContactType::getAllContactTypes();
+    return isset($contactTypes[$entityName]) && !$contactTypes[$entityName]['parent'];
   }
 
   /**
@@ -438,33 +443,6 @@ class CoreUtil {
     return $formatted;
   }
 
-  public static function formatViewValue(string $entityName, string $fieldName, array $values, string $action = 'get') {
-    if (!isset($values[$fieldName]) || $values[$fieldName] === '') {
-      return '';
-    }
-    $params = [
-      'action' => $action,
-      'where' => [['name', '=', $fieldName]],
-      'loadOptions' => ['id', 'label'],
-      'checkPermissions' => FALSE,
-      'values' => $values,
-    ];
-    $fieldInfo = civicrm_api4($entityName, 'getFields', $params)->single();
-    $dataType = $fieldInfo['data_type'] ?? NULL;
-    if (!empty($fieldInfo['options'])) {
-      return FormattingUtil::replacePseudoconstant(array_column($fieldInfo['options'], 'label', 'id'), $values[$fieldName]);
-    }
-    elseif ($dataType === 'Boolean') {
-      return $values[$fieldName] ? ts('Yes') : ts('No');
-    }
-    elseif ($dataType === 'Date' || $dataType === 'Timestamp') {
-      $values[$fieldName] = \CRM_Utils_Date::customFormat($values[$fieldName]);
-    }
-    if (is_array($values[$fieldName])) {
-      $values[$fieldName] = implode(', ', $values[$fieldName]);
-    }
-  }
-
   /**
    * Gets info about all available sql functions
    * @return array
@@ -490,6 +468,7 @@ class CoreUtil {
               'params' => $className::getParams(),
               'category' => $className::getCategory(),
               'dataType' => $className::getDataType(),
+              'preservesEntityReference' => (new \ReflectionClass($className))->getDefaultProperties()['preservesEntityReference'],
               'options' => CoreUtil::formatOptionList($className::getOptions(), ['id', 'name', 'label']),
             ];
           }
@@ -534,6 +513,23 @@ class CoreUtil {
   public static function stripNamespace(string $className): string {
     $slashPos = strrpos($className, '\\');
     return $slashPos === FALSE ? $className : substr($className, $slashPos + 1);
+  }
+
+  public static function getAllowedEntityActions(string $entityName): array {
+    $uid = (int) \CRM_Core_Session::getLoggedInContactID();
+    if (!isset(\Civi::$statics[__METHOD__][$entityName][$uid])) {
+      if (!self::entityExists($entityName)) {
+        \Civi::$statics[__METHOD__][$entityName][$uid] = [];
+      }
+      else {
+        $permissions = new Result();
+        // Bypass the api wrapper, we don't want lack of permission for 'getActions' action to get in the way
+        Request::create($entityName, 'getActions', ['version' => 4, 'checkPermissions' => TRUE])
+          ->_run($permissions);
+        \Civi::$statics[__METHOD__][$entityName][$uid] = $permissions->column('name');
+      }
+    }
+    return \Civi::$statics[__METHOD__][$entityName][$uid];
   }
 
 }

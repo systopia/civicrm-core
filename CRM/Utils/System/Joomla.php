@@ -91,15 +91,17 @@ class CRM_Utils_System_Joomla extends CRM_Utils_System_Base {
     }
     $lang->load('com_users', $baseDir);
 
-    $register = $model->register($values);
-    if (version_compare(JVERSION, '4.0', 'lt')) {
-      $ufID = JUserHelper::getUserId($values['username']);
-      JUserHelper::addUserToGroup($ufID, $userType);
+    $userHelper = version_compare(JVERSION, '4.0', 'lt') ? 'JUserHelper' : '\Joomla\CMS\User\UserHelper';
+    if ($userHelper::getUserId($values['username'])) {
+      return FALSE;
     }
-    else {
-      $ufID = \Joomla\CMS\User\UserHelper::getUserId($values['username']);
-      \Joomla\CMS\User\UserHelper::addUserToGroup($ufID, $userType);
+    // register() also returns FALSE when it created the account but could not send the notification mail.
+    $model->register($values);
+    $ufID = $userHelper::getUserId($values['username']);
+    if (!$ufID) {
+      return FALSE;
     }
+    $userHelper::addUserToGroup($ufID, $userType);
     return $ufID;
   }
 
@@ -218,7 +220,7 @@ class CRM_Utils_System_Joomla extends CRM_Utils_System_Base {
         if (stripos($crumbs['url'], 'id%%')) {
           $args = ['cid', 'mid'];
           foreach ($args as $a) {
-            $val = CRM_Utils_Request::retrieve($a, 'Positive', CRM_Core_DAO::$_nullObject,
+            $val = CRM_Utils_Request::retrieve($a, 'Positive', NULL,
               FALSE, NULL, $_GET
             );
             if ($val) {
@@ -1233,6 +1235,60 @@ class CRM_Utils_System_Joomla extends CRM_Utils_System_Base {
       $roles[$userGroup->title] = $userGroup->title;
     }
     return $roles;
+  }
+
+  /**
+   * @inheritDoc
+   */
+  public function addUfRole(int $ufID, string $role): bool {
+    $groupID = $this->getUfRoleGroupId($role);
+    if (!$groupID || !$this->ufUserExists($ufID)) {
+      return FALSE;
+    }
+    return (bool) \Joomla\CMS\User\UserHelper::addUserToGroup($ufID, $groupID);
+  }
+
+  /**
+   * @inheritDoc
+   */
+  public function removeUfRole(int $ufID, string $role): bool {
+    $groupID = $this->getUfRoleGroupId($role);
+    if (!$groupID || !$this->ufUserExists($ufID)) {
+      return FALSE;
+    }
+    return (bool) \Joomla\CMS\User\UserHelper::removeUserFromGroup($ufID, $groupID);
+  }
+
+  /**
+   * Look up a Joomla user group ID by its title.
+   *
+   * @param string $role
+   *
+   * @return int|null
+   */
+  private function getUfRoleGroupId(string $role): ?int {
+    $userGroups = \Joomla\CMS\Helper\UserGroupsHelper::getInstance()->loadAll()->getAll();
+    foreach ($userGroups as $userGroup) {
+      if ($userGroup->title === $role) {
+        return (int) $userGroup->id;
+      }
+    }
+    return NULL;
+  }
+
+  /**
+   * Check that a Joomla user id exists.
+   *
+   * UserHelper::addUserToGroup()/removeUserFromGroup() do not report
+   * failure for an unknown user id, so this must be checked separately.
+   *
+   * @param int $ufID
+   *
+   * @return bool
+   */
+  private function ufUserExists($ufID) {
+    $user = new \Joomla\CMS\User\User((int) $ufID);
+    return (int) $user->id === (int) $ufID;
   }
 
 }

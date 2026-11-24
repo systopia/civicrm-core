@@ -89,6 +89,36 @@ class WorkflowMessageTest extends Api4TestBase implements TransactionalInterface
   }
 
   /**
+   * Rendering with a contact the user may not view is refused.
+   */
+  public function testRenderChecksAccessToReferencedContact(): void {
+    $contactID = $this->createTestRecord('Individual')['id'];
+    $this->createLoggedInUser();
+    \CRM_Core_Config::singleton()->userPermissionClass->permissions = ['access CiviCRM', 'render templates'];
+
+    try {
+      WorkflowMessage::render()
+        ->setWorkflow('generic')
+        ->setValues(['contactID' => $contactID])
+        ->setMessageTemplate(['msg_subject' => 'x', 'msg_text' => '{contact.hash}'])
+        ->execute();
+      $this->fail('Rendering for a contact the user may not view should fail.');
+    }
+    catch (\CRM_Core_Exception $e) {
+      $this->assertStringContainsString('not visible', $e->getMessage());
+    }
+
+    \CRM_Core_Config::singleton()->userPermissionClass->permissions = ['access CiviCRM', 'render templates', 'view all contacts'];
+    $result = WorkflowMessage::render()
+      ->setWorkflow('generic')
+      ->setValues(['contactID' => $contactID])
+      ->setMessageTemplate(['msg_subject' => 'x', 'msg_text' => 'id {contact.id}'])
+      ->execute()
+      ->single();
+    $this->assertSame('id ' . $contactID, $result['text']);
+  }
+
+  /**
    * Test rendering a specific message template by its ID.
    *
    * The template is loaded by its ID rather than the workflow's own default
@@ -114,6 +144,68 @@ class WorkflowMessageTest extends Api4TestBase implements TransactionalInterface
       ->setMessageTemplateId($templateId)
       ->execute()->single();
     $this->assertMatchesRegularExpression('/Rendered by ID/', $result['text']);
+  }
+
+  /**
+   * An explicit template id must be honoured whether or not that template is
+   * the default one for its workflow. Every workflow ships two rows - the
+   * editable default and the reserved original - so half of them could not be
+   * rendered by id at all.
+   *
+   * @throws \CRM_Core_Exception
+   */
+  public function testRenderNonDefaultTemplateById(): void {
+    $templateId = $this->createTestRecord('MessageTemplate', [
+      'msg_text' => 'Rendered from the non-default template',
+      'workflow_name' => 'test_render_specific_template',
+      'is_active' => TRUE,
+      'is_default' => FALSE,
+    ])['id'];
+
+    $ex = ExampleData::get(FALSE)
+      ->addWhere('name', '=', 'workflow/case_activity_test/CaseModelExample')
+      ->addSelect('data')
+      ->execute()->single();
+    $result = WorkflowMessage::render(FALSE)
+      ->setWorkflow('case_activity_test')
+      ->setValues($ex['data']['modelProps'])
+      ->setMessageTemplateId($templateId)
+      ->execute()->single();
+    $this->assertMatchesRegularExpression('/Rendered from the non-default template/', $result['text']);
+  }
+
+  /**
+   * Contribution examples built from a non-quick-config price set render their lines.
+   *
+   * @throws \CRM_Core_Exception
+   */
+  public function testRenderPriceSetContributionExample(): void {
+    $priceSet = $this->createTestRecord('PriceSet', [
+      'title' => 'Example price set',
+      'extends:name' => ['CiviContribute'],
+      'is_quick_config' => FALSE,
+      'financial_type_id:name' => 'Donation',
+    ]);
+    $priceField = $this->createTestRecord('PriceField', [
+      'price_set_id' => $priceSet['id'],
+      'label' => 'Tickets',
+      'html_type' => 'Text',
+      'is_enter_qty' => TRUE,
+    ]);
+    $this->createTestRecord('PriceFieldValue', [
+      'price_field_id' => $priceField['id'],
+      'label' => 'Example ticket',
+      'amount' => 10,
+      'financial_type_id:name' => 'Donation',
+    ]);
+
+    $example = ['workflow' => 'contribution_offline_receipt', 'is_show_line_items' => TRUE];
+    (new \CRM_Contribute_WorkflowMessage_Contribution_BasicContribution())->build($example);
+    $result = WorkflowMessage::render(FALSE)
+      ->setWorkflow('contribution_offline_receipt')
+      ->setValues($example['data']['modelProps'])
+      ->execute()->single();
+    $this->assertStringContainsString('Example ticket', $result['html']);
   }
 
   public function testRenderExamplesBaseline(): void {
@@ -210,7 +302,7 @@ class WorkflowMessageTest extends Api4TestBase implements TransactionalInterface
       ->setWorkflow($workflow)
       ->execute()
       ->single();
-    $this->assertEquals('hi', $result['text']);
+    $this->assertSame('hi', $result['text']);
 
     $result = WorkflowMessage::render(FALSE)
       ->setWorkflow($workflow)

@@ -86,7 +86,7 @@ class CRM_PCP_Form_PCPAccount extends CRM_Core_Form {
     $this->_contactID = $contactID ?? CRM_Core_Session::getLoggedInContactID();
     if (!$this->_pageId) {
       if (!$this->_id) {
-        $msg = ts('We can\'t load the requested web page due to an incomplete link. This can be caused by using your browser\'s Back button or by using an incomplete or invalid link.');
+        $msg = ts("We can't load the requested web page due to an incomplete link. This can be caused by using your browser's Back button or by using an incomplete or invalid link.");
         CRM_Core_Error::statusBounce($msg);
       }
       else {
@@ -139,6 +139,7 @@ class CRM_PCP_Form_PCPAccount extends CRM_Core_Form {
             'name' => ts('Delete Contact Image'),
             'url' => 'civicrm/contact/image',
             'qs' => 'reset=1&cid=%%id%%&action=delete&pcp=1',
+            'weight' => CRM_Core_Action::getWeight(CRM_Core_Action::DELETE),
           ],
         ];
         $deleteURL = CRM_Core_Action::formLink($deleteURL,
@@ -283,7 +284,7 @@ class CRM_PCP_Form_PCPAccount extends CRM_Core_Form {
     if (!$this->_contactID && isset($params['cms_create_account'])) {
       foreach ($params as $key => $value) {
         if (substr($key, 0, 5) == 'email' && !empty($value)) {
-          list($fieldName, $locTypeId) = CRM_Utils_System::explode('-', $key, 2);
+          [$fieldName, $locTypeId] = CRM_Utils_System::explode('-', $key, 2);
           $isPrimary = 0;
           if ($locTypeId == 'Primary') {
             $locTypeDefault = CRM_Core_BAO_LocationType::getDefault();

@@ -13,6 +13,7 @@ use Civi\API\Request;
 use Civi\Api4\Group;
 use Civi\Api4\Query\Api4SelectQuery;
 use Civi\Api4\Query\SqlExpression;
+use Civi\Api4\Query\SqlFunction;
 use Civi\Api4\SavedSearch;
 
 /**
@@ -152,7 +153,13 @@ AND (
       // first delete the current cache
       $params = [['group', 'IN', [$groupID], 0, 0]];
       // the below call updates the cache table as a byproduct of the query
-      CRM_Contact_BAO_Query::apiQuery($params, ['contact_id'], NULL, NULL, 0, 0, FALSE);
+      try {
+        CRM_Contact_BAO_Query::apiQuery($params, ['contact_id'], NULL, NULL, 0, 0, FALSE);
+      }
+      catch (Throwable $e) {
+        // One broken smart group must not keep the remaining groups from being rebuilt.
+        Civi::log()->error("Failed to rebuild the cache of smart group $groupID: " . $e->getMessage());
+      }
     }
   }
 
@@ -371,12 +378,15 @@ WHERE  id IN ( $groupIDs )
       $groupContactsTempTable = CRM_Utils_SQL_TempTable::build()
         ->setCategory('gccache')
         ->setMemory();
-      self::buildGroupContactTempTable([$groupID], $groupContactsTempTable);
-      self::clearGroupContactCache([$groupID]);
-      self::updateCacheFromTempTable($groupContactsTempTable, [$groupID], $startTime);
-      self::releaseGroupLocks([$groupID]);
-      $groupContactsTempTable->drop();
-
+      try {
+        self::buildGroupContactTempTable([$groupID], $groupContactsTempTable);
+        self::clearGroupContactCache([$groupID]);
+        self::updateCacheFromTempTable($groupContactsTempTable, [$groupID], $startTime);
+      }
+      finally {
+        self::releaseGroupLocks([$groupID]);
+        $groupContactsTempTable->drop();
+      }
     }
     return in_array($groupID, $lockedGroups);
   }
@@ -529,6 +539,14 @@ ORDER BY   gc.contact_id, g.children
     $addSelect = "$groupID AS group_id";
 
     $apiParams = $savedSearch['api_params'] + ['select' => ['id'], 'checkPermissions' => FALSE];
+    // The first column's values become the members' contact IDs, which e.g. a count is not
+    $firstColumns = array_filter(array_merge([$apiParams['select'][0]], array_map(fn($set) => $set[3]['select'][0] ?? '', $apiParams['sets'] ?? [])));
+    foreach ($firstColumns as $column) {
+      $expr = SqlExpression::convert($column, TRUE);
+      if ($expr instanceof SqlFunction && $expr::getCategory() === SqlFunction::CATEGORY_AGGREGATE && !$expr->preservesEntityReference) {
+        throw new CRM_Core_Exception(ts('Smart group %1: the first column of its search must hold contact IDs, not %2.', [1 => $groupID, 2 => $column]));
+      }
+    }
     $idField = SqlExpression::convert($apiParams['select'][0], TRUE)->getAlias();
     // Unless there's a HAVING clause, we don't care about other columns
     if (empty($apiParams['having'])) {
@@ -644,8 +662,12 @@ ORDER BY   gc.contact_id, g.children
    * @throws \CRM_Core_Exception
    */
   public static function populateTemporaryTableWithContactsInGroups(array $groupIDs, string $temporaryTable): void {
+    if (empty($groupIDs)) {
+      return;
+    }
+    $groupIDs = CRM_Utils_Type::escapeAll($groupIDs, 'Positive');
     $childAndParentGroupIDs = array_merge($groupIDs, CRM_Contact_BAO_GroupNesting::getDescendentGroupIds($groupIDs));
-    $smartGroups = \Civi\Api4\Group::get(TRUE)
+    $smartGroups = \Civi\Api4\Group::get(FALSE)
       ->addSelect('id')
       ->addWhere('is_active', '=', TRUE)
       ->addWhere('saved_search_id', 'IS NOT EMPTY')
@@ -664,24 +686,28 @@ ORDER BY   gc.contact_id, g.children
         ->setMemory();
       $lockedGroups = self::getLocksForRefreshableGroupsTo($smartGroups);
       if (!empty($lockedGroups)) {
-        self::buildGroupContactTempTable($lockedGroups, $groupContactsTempTable);
-        // Note in theory we could do this transfer from the temp
-        // table to the group_contact_cache table out-of-process - possibly by
-        // continuing on after the browser is released (which seems to be
-        // possibly possible https://stackoverflow.com/questions/15273570/continue-processing-php-after-sending-http-response
-        // or by making the table durable and using a cron to process it (or an ajax call
-        // at the end to process out of the queue.
-        // if we did that we would union in DISTINCT contact_id FROM
-        // $groupContactsTempTable->getName()
-        // but still use the last union for array_diff_key($smartGroups, $locks)
-        // as that would hold the already-cached groups (if any).
-        // Also - if we switched to the 'triple union' approach described above
-        // we could throw a try-catch around this line since best-effort would
-        // be good enough & potentially improve user experience.
-        self::clearGroupContactCache($lockedGroups);
-        self::updateCacheFromTempTable($groupContactsTempTable, $lockedGroups);
-        self::releaseGroupLocks($lockedGroups);
-        $groupContactsTempTable->drop();
+        try {
+          self::buildGroupContactTempTable($lockedGroups, $groupContactsTempTable);
+          // Note in theory we could do this transfer from the temp
+          // table to the group_contact_cache table out-of-process - possibly by
+          // continuing on after the browser is released (which seems to be
+          // possibly possible https://stackoverflow.com/questions/15273570/continue-processing-php-after-sending-http-response
+          // or by making the table durable and using a cron to process it (or an ajax call
+          // at the end to process out of the queue.
+          // if we did that we would union in DISTINCT contact_id FROM
+          // $groupContactsTempTable->getName()
+          // but still use the last union for array_diff_key($smartGroups, $locks)
+          // as that would hold the already-cached groups (if any).
+          // Also - if we switched to the 'triple union' approach described above
+          // we could throw a try-catch around this line since best-effort would
+          // be good enough & potentially improve user experience.
+          self::clearGroupContactCache($lockedGroups);
+          self::updateCacheFromTempTable($groupContactsTempTable, $lockedGroups);
+        }
+        finally {
+          self::releaseGroupLocks($lockedGroups);
+          $groupContactsTempTable->drop();
+        }
       }
 
       $smartGroups = implode(',', $smartGroups);
@@ -787,7 +813,7 @@ ORDER BY   gc.contact_id, g.children
         }
         elseif (!empty($savedSearch['search_custom_id'])) {
           Group::update(FALSE)->addWhere('id', '=', $groupID)->setValues(['is_active' => FALSE])->execute();
-          CRM_Core_Session::setStatus(ts('Invalid group %1 found and disabled'), [1 => $groupID]);
+          CRM_Core_Session::setStatus(ts('Invalid group %1 found and disabled', [1 => $groupID]));
           return;
         }
         else {

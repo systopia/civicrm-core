@@ -48,6 +48,14 @@ class CRM_Contribute_Form_Contribution_Confirm extends CRM_Contribute_Form_Contr
   private array $lineItems;
 
   /**
+   * The contact ID of the organization resolved (matched or newly created)
+   * by `processOnBehalfOrganization()` for this submission, if any.
+   *
+   * @var int|null
+   */
+  private ?int $onBehalfOrganizationID = NULL;
+
+  /**
    * @return int|null
    */
   private function getSelectedProductID(): ?int {
@@ -119,7 +127,7 @@ class CRM_Contribute_Form_Contribution_Confirm extends CRM_Contribute_Form_Contr
    * @return mixed|string
    */
   public function getMembershipSource(): mixed {
-    $membershipSource = $this->getSubmittedValue('membership_source') ?: (ts('Online Contribution:') . $this->getContributionPageValue('frontend_title'));
+    $membershipSource = $this->getSubmittedValue('membership_source') ?: ts('Online Contribution: %1', [1 => $this->getContributionPageValue('frontend_title')]);
     return $membershipSource;
   }
 
@@ -177,7 +185,17 @@ class CRM_Contribute_Form_Contribution_Confirm extends CRM_Contribute_Form_Contr
    * @throws \CRM_Core_Exception
    */
   public function getSource(): string {
-    return ts('Online Contribution') . ': ' . (!empty($this->_pcpInfo['title']) ? $this->_pcpInfo['title'] : $this->getContributionPageValue('frontend_title'));
+    return ts('Online Contribution: %1', [1 => $this->getPageTitle()]);
+  }
+
+  /**
+   * Get the title of the personal campaign page or else of the contribution page.
+   *
+   * @return string
+   * @throws \CRM_Core_Exception
+   */
+  private function getPageTitle(): string {
+    return !empty($this->_pcpInfo['title']) ? $this->_pcpInfo['title'] : $this->getContributionPageValue('frontend_title');
   }
 
   /**
@@ -187,11 +205,11 @@ class CRM_Contribute_Form_Contribution_Confirm extends CRM_Contribute_Form_Contr
    * @throws \CRM_Core_Exception
    */
   protected function getExistingMembership(int $membershipTypeID): array|false {
-    $contactID = $this->getSubmittedValue('onbehalfof_id') ?: $this->getContactID();
+    $contactID = $this->getOnBehalfID() ?: $this->getContactID();
     if (!empty($this->_membershipContactID) && $contactID !== $this->_membershipContactID) {
       // We don't really expect this to be true anymore - perhaps we should add logging to confirm this.
       // the $this->_membershipContactID property is probably on it's way out.
-      if (!$this->getSubmittedValue('onbehalfof_id')) {
+      if (!$this->getOnBehalfID()) {
         $contactID = $this->_membershipContactID;
       }
     }
@@ -206,6 +224,39 @@ class CRM_Contribute_Form_Contribution_Confirm extends CRM_Contribute_Form_Contr
     return CRM_Member_BAO_Membership::getContactMembership($contactID, $membershipTypeID,
       $this->isTest(), NULL, TRUE
     );
+  }
+
+  /**
+   * Get the contact ID of the organization this submission is being made
+   * on behalf of, if any.
+   *
+   * The 'select an existing organization' dropdown (`onbehalfof_id`) is
+   * rendered - and therefore submitted - whenever the contact has any
+   * permissioned organizations at all, regardless of whether they are
+   * actually contributing on behalf of one this time, so it must not be
+   * read unless the submission is actually on-behalf-of an organization.
+   *
+   * That dropdown value is also meaningless when the contact instead chose
+   * 'Enter a new organization' (`org_option`) - the browser submits it
+   * either way, but it wasn't a real choice, so in that case this returns
+   * whichever organization `processOnBehalfOrganization()` resolved or
+   * created instead.
+   *
+   * @return int|null
+   */
+  protected function getOnBehalfID(): ?int {
+    if (empty($this->_values['onbehalf_profile_id'])) {
+      return NULL;
+    }
+    $isForOrganization = (int) ($this->_values['is_for_organization'] ?? 0) === 2
+      || !empty($this->getSubmittedValue('is_for_organization'));
+    if (!$isForOrganization) {
+      return NULL;
+    }
+    if ($this->getSubmittedValue('org_option')) {
+      return $this->onBehalfOrganizationID;
+    }
+    return $this->getSubmittedValue('onbehalfof_id');
   }
 
   /**
@@ -294,7 +345,7 @@ class CRM_Contribute_Form_Contribution_Confirm extends CRM_Contribute_Form_Contr
     $paymentParams['contributionPageID'] = $this->getContributionPageID();
     $paymentParams['campaign_id'] = $this->getCampaignID();
     $paymentParams['currency'] = $paymentParams['currencyID'] = $this->getCurrency();
-    $paymentParams['description'] = $this->getSource();
+    $paymentParams['description'] = $this->getPageTitle();
     $paymentParams['contactID'] = $this->getContactID();
     return $paymentParams;
   }
@@ -345,7 +396,7 @@ class CRM_Contribute_Form_Contribution_Confirm extends CRM_Contribute_Form_Contr
         $pledgePaymentParams[count($pledgePaymentParams) - 1]['actual_amount'] += $amount;
       }
       foreach ($pledgePaymentParams as $p) {
-        CRM_Pledge_BAO_PledgePayment::add($p);
+        CRM_Pledge_BAO_PledgePayment::writeRecord($p);
       }
 
       //update pledge status according to the new payment statuses
@@ -662,7 +713,7 @@ class CRM_Contribute_Form_Contribution_Confirm extends CRM_Contribute_Form_Contr
           if ($loc === 'contact_sub_type') {
             $this->_params['onbehalf_location'][$loc] = $value;
           }
-          else {
+          elseif ($field !== NULL) {
             $this->_params['onbehalf_location'][$field] = $value;
           }
         }
@@ -1038,6 +1089,14 @@ class CRM_Contribute_Form_Contribution_Confirm extends CRM_Contribute_Form_Contr
     }
     // Presumably this is for hooks to access? Not quite clear & perhaps not required.
     $this->set('params', $this->_params);
+
+    // redirect to specified thank you page if set
+    // TODO: it would be neater if this matched skipToThankYouPage
+    // but the normal flow here is through the state machine, and dont want
+    // to mess with that
+    if ($this->_values['thankyou_mode'] === 'redirect') {
+      CRM_Utils_System::redirect($this->_values['thankyou_redirect_url']);
+    }
   }
 
   /**
@@ -1068,7 +1127,7 @@ class CRM_Contribute_Form_Contribution_Confirm extends CRM_Contribute_Form_Contr
           if ($fixed_period_start_day) {
             $date = explode('-', date('Y-m-d'));
             $month = substr($fixed_period_start_day, 0, strlen($fixed_period_start_day) - 2);
-            $day = substr($fixed_period_start_day, -2) . "<br/>";
+            $day = substr($fixed_period_start_day, -2);
             $year = $date[0];
             $startDate = $year . '-' . $month . '-' . $day;
           }
@@ -1682,7 +1741,6 @@ class CRM_Contribute_Form_Contribution_Confirm extends CRM_Contribute_Form_Contr
         continue;
       }
       if (!$this->getExistingContributionID() && !$this->getExistingMembership($membershipTypeID)) {
-        // Create membership & hack line items to connect to it
         // NEW Membership, set up as pending and once Contribution is completed, the membership can be finished processing.
         $memParams = [
           'campaign_id' => $this->getCampaignID(),
@@ -1705,11 +1763,13 @@ class CRM_Contribute_Form_Contribution_Confirm extends CRM_Contribute_Form_Contr
         CRM_Core_BAO_CustomValueTable::postProcess($this->_params, 'civicrm_membership', $membership['id'], 'Membership');
         $this->_params['createdMembershipIDs'][] = $membership['id'];
         $this->_params['membershipID'] = $membership['id'];
-        $lineItems[$index]['entity_id'] = $membership['id'];
       }
-      // Overwrite the array with our augmented version.
-      $this->setLineItems($lineItems);
-      $this->lineItems = $lineItems;
+      else {
+        $membership = $this->getExistingMembership($membershipTypeID);
+        CRM_Core_BAO_CustomValueTable::postProcess($this->_params, 'civicrm_membership', $membership['id'], 'Membership');
+        $this->_params['membershipID'] = $membership['id'];
+      }
+      $this->setLineItemValue('entity_id', $membership['id'], $index);
     }
 
     if ($this->isSeparatePaymentSelected()) {
@@ -1818,24 +1878,7 @@ class CRM_Contribute_Form_Contribution_Confirm extends CRM_Contribute_Form_Contr
         //CRM-18211: Fix situation where second contribution doesn't exist because it is optional.
         if ($result['contribution_id']) {
           if (($result['result']['payment_status_id'] ?? NULL) == 1) {
-            try {
-              civicrm_api3('contribution', 'completetransaction', [
-                'id' => $result['contribution_id'],
-                'trxn_id' => $result['result']['trxn_id'] ?? NULL,
-                'payment_processor_id' => $this->getPaymentProcessorID(),
-                'is_transactional' => FALSE,
-                'fee_amount' => $result['result']['fee_amount'] ?? NULL,
-                'receive_date' => $this->getExistingContributionID() ? NULL : ($result['result']['receive_date'] ?? NULL),
-                'card_type_id' => $paymentParams['card_type_id'] ?? NULL,
-                'pan_truncation' => $paymentParams['pan_truncation'] ?? NULL,
-              ]);
-            }
-            catch (CRM_Core_Exception $e) {
-              if ($e->getErrorCode() != 'contribution_completed') {
-                \Civi::log()->error('CRM_Contribute_Form_Contribution_Confirm::completeTransaction CRM_Core_Exception: ' . $e->getMessage());
-                throw new CRM_Core_Exception('Failed to update contribution in database');
-              }
-            }
+            $this->recordProcessedPayment((int) $result['contribution_id'], $result['result'], $paymentParams);
           }
         }
       }
@@ -1893,7 +1936,7 @@ class CRM_Contribute_Form_Contribution_Confirm extends CRM_Contribute_Form_Contr
         $message[] = $error;
       }
     }
-    return ts('Payment Processor Error message') . ': ' . implode('<br/>', $message);
+    return ts('Payment Processor Error message: %1', [1 => implode('<br/>', $message)]);
   }
 
   /**
@@ -2056,75 +2099,6 @@ class CRM_Contribute_Form_Contribution_Confirm extends CRM_Contribute_Form_Contr
   }
 
   /**
-   * Submit function.
-   *
-   * @param array $params
-   *
-   * @throws \CRM_Core_Exception
-   * @throws \Civi\API\Exception\UnauthorizedException
-   */
-  public static function submit($params) {
-    $form = new CRM_Contribute_Form_Contribution_Confirm();
-    $form->_id = $params['id'];
-
-    $form->loadContributionPageValues($form->_values);
-    //this way the mocked up controller ignores the session stuff
-    $_SERVER['REQUEST_METHOD'] = 'GET';
-    $form->controller = new CRM_Contribute_Controller_Contribution();
-    $params['invoiceID'] = bin2hex(random_bytes(16));
-
-    $paramsProcessedForForm = $form->_params = self::getFormParams($params['id'], $params);
-
-    $form->order = new CRM_Financial_BAO_Order();
-    $form->order->setPriceSetIDByContributionPageID($params['id']);
-    $form->order->setPriceSelectionFromUnfilteredInput($params);
-    if (isset($params['amount']) && !$form->isSeparateMembershipPayment()) {
-      // @todo deprecate receiving amount, calculate on the form.
-      $form->order->setOverrideTotalAmount((float) $params['amount']);
-    }
-    // hack these in for test support.
-    $form->_fields['billing_first_name'] = 1;
-    $form->_fields['billing_last_name'] = 1;
-    // CRM-18854 - Set form values to allow pledge to be created for api test.
-    $form->setPledgeID($params['pledge_id'] ?? NULL);
-    if (!empty($params['pledge_block_id'])) {
-      $form->_values['pledge_block_id'] = $params['pledge_block_id'];
-      $pledgeBlock = CRM_Pledge_BAO_PledgeBlock::getPledgeBlock($params['id']);
-      $form->_values['max_reminders'] = $pledgeBlock['max_reminders'];
-      $form->_values['initial_reminder_day'] = $form->getPledgeBlockValue('initial_reminder_day');
-      $form->_values['additional_reminder_day'] = $pledgeBlock['additional_reminder_day'];
-    }
-    $priceSetID = $form->_params['priceSetId'] = $paramsProcessedForForm['price_set_id'];
-    $priceFields = CRM_Price_BAO_PriceSet::getSetDetail($priceSetID);
-    $priceSetFields = reset($priceFields);
-    $form->_values['fee'] = $priceSetFields['fields'];
-    $form->_priceSetId = $priceSetID;
-    $form->setFormAmountFields($priceSetID);
-    $capabilities = [];
-    if ($form->_mode) {
-      $capabilities[] = (ucfirst($form->_mode) . 'Mode');
-    }
-    $form->_paymentProcessors = CRM_Financial_BAO_PaymentProcessor::getPaymentProcessors($capabilities);
-    $form->_params['payment_processor_id'] = $params['payment_processor_id'] ?? 0;
-    if ($form->_params['payment_processor_id'] !== '') {
-      // It can be blank with a $0 transaction - then no processor needs to be selected
-      $form->_paymentProcessor = $form->_paymentProcessors[$form->_params['payment_processor_id']];
-    }
-
-    $priceFields = $priceFields[$priceSetID]['fields'];
-    $membershipPriceFieldIDs = [];
-    foreach ($form->order->getLineItems() as $lineItem) {
-      if (!empty($lineItem['membership_type_id'])) {
-        $membershipPriceFieldIDs['id'] = $priceSetID;
-        $membershipPriceFieldIDs[] = $lineItem['price_field_value_id'];
-      }
-    }
-    $form->set('memberPriceFieldIDS', $membershipPriceFieldIDs);
-    $form->setRecurringMembershipParams();
-    $form->processFormSubmission($params['contact_id'] ?? NULL);
-  }
-
-  /**
    * Get the contribution ID.
    *
    * @api This function will not change in a minor release and is supported for
@@ -2135,35 +2109,6 @@ class CRM_Contribute_Form_Contribution_Confirm extends CRM_Contribute_Form_Contr
    */
   public function getContributionID(): ?int {
     return $this->_ccid ?: $this->_contributionID;
-  }
-
-  /**
-   * Helper function for static submit function.
-   *
-   * Set relevant params - help us to build up an array that we can pass in.
-   *
-   * @param int $id
-   * @param array $params
-   *
-   * @return array
-   * @throws CRM_Core_Exception
-   */
-  public static function getFormParams($id, array $params) {
-    if (!isset($params['is_pay_later'])) {
-      if (!empty($params['payment_processor_id'])) {
-        $params['is_pay_later'] = 0;
-      }
-      elseif (($params['amount'] ?? 0) !== 0) {
-        $params['is_pay_later'] = civicrm_api3('contribution_page', 'getvalue', [
-          'id' => $id,
-          'return' => 'is_pay_later',
-        ]);
-      }
-    }
-    if (empty($params['price_set_id'])) {
-      $params['price_set_id'] = CRM_Price_BAO_PriceSet::getFor('civicrm_contribution_page', $params['id']);
-    }
-    return $params;
   }
 
   /**
@@ -2354,6 +2299,7 @@ class CRM_Contribute_Form_Contribution_Confirm extends CRM_Contribute_Form_Contr
       self::processOnBehalfOrganization($behalfOrganization, $contactID, $this->_values,
         $this->_params, $ufFields
       );
+      $this->onBehalfOrganizationID = $contactID;
     }
     elseif (!empty($this->_membershipContactID) && $contactID != $this->_membershipContactID) {
       // this is an onbehalf renew case for inherited membership. For e.g a permissioned member of household,
@@ -2419,27 +2365,53 @@ class CRM_Contribute_Form_Contribution_Confirm extends CRM_Contribute_Form_Contr
       if (!empty($result['contribution'])) {
         // It seems this line is hit when there is a zero dollar transaction & in tests, not sure when else.
         if (($result['payment_status_id'] ?? NULL) == 1) {
-          try {
-            civicrm_api3('contribution', 'completetransaction', [
-              'id' => $result['contribution']->id,
-              'trxn_id' => $result['trxn_id'] ?? NULL,
-              'payment_processor_id' => $this->getPaymentProcessorID(),
-              'is_transactional' => FALSE,
-              'fee_amount' => $result['fee_amount'] ?? NULL,
-              'receive_date' => $this->getExistingContributionID() ? NULL : ($result['receive_date'] ?? NULL),
-              'card_type_id' => $paymentParams['card_type_id'] ?? NULL,
-              'pan_truncation' => $paymentParams['pan_truncation'] ?? NULL,
-            ]);
-          }
-          catch (CRM_Core_Exception $e) {
-            if ($e->getErrorCode() != 'contribution_completed') {
-              \Civi::log()->error('CRM_Contribute_Form_Contribution_Confirm::completeTransaction CRM_Core_Exception: ' . $e->getMessage());
-              throw new CRM_Core_Exception('Failed to update contribution in database');
-            }
-          }
+          $this->recordProcessedPayment((int) $result['contribution']->id, $result, $paymentParams);
         }
       }
       return $result;
+    }
+  }
+
+  /**
+   * Record the payment doPayment() took, completing the contribution.
+   *
+   * Payment::create() serialises with a payment processor webhook recording the
+   * same charge, and returns the webhook's payment if it got there first.
+   *
+   * @param int $contributionID
+   * @param array $paymentResult
+   *   The result of doPayment().
+   * @param array $paymentParams
+   *
+   * @throws \CRM_Core_Exception
+   */
+  private function recordProcessedPayment(int $contributionID, array $paymentResult, array $paymentParams): void {
+    $contribution = Contribution::get(FALSE)
+      ->addSelect('contribution_status_id:name', 'balance_amount')
+      ->addWhere('id', '=', $contributionID)
+      ->execute()->single();
+    if ($contribution['contribution_status_id:name'] === 'Completed') {
+      return;
+    }
+    try {
+      CRM_Financial_BAO_Payment::create([
+        'contribution_id' => $contributionID,
+        'total_amount' => $contribution['balance_amount'],
+        'trxn_id' => $paymentResult['trxn_id'] ?? NULL,
+        'trxn_date' => $paymentResult['receive_date'] ?? date('YmdHis'),
+        'fee_amount' => $paymentResult['fee_amount'] ?? NULL,
+        'payment_processor_id' => $this->getPaymentProcessorID(),
+        'card_type_id' => $paymentParams['card_type_id'] ?? NULL,
+        'pan_truncation' => $paymentParams['pan_truncation'] ?? NULL,
+        // NULL leaves the receipt to the contribution page or recurring contribution.
+        'is_send_contribution_notification' => NULL,
+      ]);
+    }
+    catch (CRM_Core_Exception $e) {
+      if ($e->getErrorCode() !== 'contribution_completed') {
+        \Civi::log()->error('CRM_Contribute_Form_Contribution_Confirm::recordProcessedPayment CRM_Core_Exception: ' . $e->getMessage());
+        throw new CRM_Core_Exception('Failed to update contribution in database');
+      }
     }
   }
 
@@ -2552,7 +2524,7 @@ class CRM_Contribute_Form_Contribution_Confirm extends CRM_Contribute_Form_Contr
    */
   protected function bounceOnError($message): void {
     CRM_Core_Session::singleton()
-      ->setStatus(ts('Payment Processor Error message') . ': ' . $message);
+      ->setStatus(ts('Payment Processor Error message: %1', [1 => $message]));
     CRM_Utils_System::redirect(CRM_Utils_System::url('civicrm/contribute/transact',
       '_qf_Main_display=true&qfKey=' . ($this->_params['qfKey'] ?? NULL)
     ));
@@ -2810,12 +2782,12 @@ class CRM_Contribute_Form_Contribution_Confirm extends CRM_Contribute_Form_Contr
         // If this is a renewal situation with a new contribution then augment
         // at this point with the membership entity_id.
         $assignedMemberships = [];
-        foreach ($this->lineItems as &$lineItem) {
+        foreach ($this->lineItems as $index => $lineItem) {
           if (!empty($lineItem['membership_type_id'])) {
             $existingMembership = $this->getExistingMembership($lineItem['membership_type_id']);
             if ($existingMembership && !in_array($existingMembership['id'], $assignedMemberships)) {
               $assignedMemberships[] = $existingMembership['id'];
-              $lineItem['entity_id'] = $existingMembership['id'];
+              $this->setLineItemValue('entity_id', $existingMembership['id'], $index);
               $this->set('renewalMode', TRUE);
             }
           }
@@ -2823,6 +2795,19 @@ class CRM_Contribute_Form_Contribution_Confirm extends CRM_Contribute_Form_Contr
       }
     }
     return $this->lineItems;
+  }
+
+  /**
+   * Set a value on one line item, keeping the cached line items and the
+   * underlying Order's line items in sync.
+   *
+   * @param string $name
+   * @param mixed $value
+   * @param int|string $index
+   */
+  protected function setLineItemValue(string $name, $value, $index): void {
+    $this->lineItems[$index][$name] = $value;
+    $this->order->setLineItemValue($name, $value, $index);
   }
 
 }

@@ -1,12 +1,14 @@
 <?php
+use Civi\Core\Attribute\CiviEventListener;
+
 /*
- +--------------------------------------------------------------------+
- | Copyright CiviCRM LLC. All rights reserved.                        |
- |                                                                    |
- | This work is published under the GNU AGPLv3 license with some      |
- | permitted exceptions and without any warranty. For full license    |
- | and copyright information, see https://civicrm.org/licensing       |
- +--------------------------------------------------------------------+
++--------------------------------------------------------------------+
+| Copyright CiviCRM LLC. All rights reserved.                        |
+|                                                                    |
+| This work is published under the GNU AGPLv3 license with some      |
+| permitted exceptions and without any warranty. For full license    |
+| and copyright information, see https://civicrm.org/licensing       |
++--------------------------------------------------------------------+
  */
 
 /**
@@ -18,7 +20,7 @@
 /**
  * UF group BAO class.
  */
-class CRM_Core_BAO_UFGroup extends CRM_Core_DAO_UFGroup implements \Civi\Core\HookInterface {
+class CRM_Core_BAO_UFGroup extends CRM_Core_DAO_UFGroup {
 
   const PUBLIC_VISIBILITY = 1,
     ADMIN_VISIBILITY = 2,
@@ -344,7 +346,7 @@ class CRM_Core_BAO_UFGroup extends CRM_Core_DAO_UFGroup implements \Civi\Core\Ho
     }
 
     if (empty($fields) && !$validGroup) {
-      throw new CRM_Core_Exception(ts('The requested Profile (gid=%1) is disabled OR it is not configured to be used for \'Profile\' listings in its Settings OR there is no Profile with that ID OR you do not have permission to access this profile. Please contact the site administrator if you need assistance.',
+      throw new CRM_Core_Exception(ts("The requested Profile (gid=%1) is disabled OR it is not configured to be used for 'Profile' listings in its Settings OR there is no Profile with that ID OR you do not have permission to access this profile. Please contact the site administrator if you need assistance.",
         [1 => implode(',', $profileIds)]
       ));
     }
@@ -482,7 +484,7 @@ class CRM_Core_BAO_UFGroup extends CRM_Core_DAO_UFGroup implements \Civi\Core\Ho
       'skipDisplay' => 0,
       'data_type' => CRM_Utils_Type::getDataTypeFromFieldMetadata($fieldMetaData),
       'bao' => $fieldMetaData['bao'] ?? NULL,
-      'html_type' => $fieldMetaData['html']['type'] ?? NULL,
+      'html_type' => $fieldMetaData['html']['type'] ?? $fieldMetaData['html_type'] ?? NULL,
     ];
 
     // "rule" used to come from the xml schema, but now we fall back to basing it on the html_type.
@@ -1350,25 +1352,11 @@ class CRM_Core_BAO_UFGroup extends CRM_Core_DAO_UFGroup implements \Civi\Core\Ho
   }
 
   /**
-   * Delete the profile Group.
-   *
-   * @param int $id
-   *   Profile Id.
-   *
-   * @return bool
-   *
-   * @deprecated
-   */
-  public static function del($id) {
-    CRM_Core_Error::deprecatedFunctionWarning('deleteRecord');
-    return (bool) static::deleteRecord(['id' => $id]);
-  }
-
-  /**
    * Callback for hook_civicrm_pre().
    * @param \Civi\Core\Event\PreEvent $event
    * @throws CRM_Core_Exception
    */
+  #[CiviEventListener(event: 'hook_civicrm_pre::{self}')]
   public static function self_hook_civicrm_pre(\Civi\Core\Event\PreEvent $event) {
     if ($event->action === 'delete' && $event->id) {
       // Check whether this group contains any profile fields
@@ -1392,6 +1380,7 @@ class CRM_Core_BAO_UFGroup extends CRM_Core_DAO_UFGroup implements \Civi\Core\Ho
    * @param \Civi\Core\Event\PostEvent $event
    * @throws CRM_Core_Exception
    */
+  #[CiviEventListener(event: 'hook_civicrm_post::{self}')]
   public static function self_hook_civicrm_post(\Civi\Core\Event\PostEvent $event) {
     Civi::cache('metadata')->clear();
   }
@@ -1404,10 +1393,11 @@ class CRM_Core_BAO_UFGroup extends CRM_Core_DAO_UFGroup implements \Civi\Core\Ho
    * @param array $ids
    *   Deprecated array.
    *
-   *
+   * @deprecated
    * @return object
    */
   public static function add(&$params, $ids = []) {
+    CRM_Core_Error::deprecatedFunctionWarning('writeRecord');
     if (empty($params['id']) && !empty($ids['ufgroup'])) {
       $params['id'] = $ids['ufgroup'];
       CRM_Core_Error::deprecatedWarning('ids parameter is deprecated');
@@ -1792,6 +1782,7 @@ AND    ( entity_id IS NULL OR entity_id <= 0 )
           'name' => ts('Delete Contact Image'),
           'url' => 'civicrm/contact/image',
           'qs' => 'reset=1&id=%%id%%&gid=%%gid%%&action=delete',
+          'weight' => CRM_Core_Action::getWeight(CRM_Core_Action::DELETE),
         ],
       ];
       $deleteURL = CRM_Core_Action::formLink($deleteURL,
@@ -1892,7 +1883,7 @@ AND    ( entity_id IS NULL OR entity_id <= 0 )
     elseif (in_array($fieldName, ['gender_id', 'communication_style_id'])) {
       $options = [];
       $pseudoValues = CRM_Contact_DAO_Contact::buildOptions($fieldName);
-      $form->addRadio($name, ts('%1', [1 => $title]), $pseudoValues, ['allowClear' => !$required], '', $required);
+      $form->addRadio($name, $title, $pseudoValues, ['allowClear' => !$required], '', $required);
     }
     elseif ($fieldName === 'prefix_id' || $fieldName === 'suffix_id') {
       $form->addSelect($name, [
@@ -1904,7 +1895,7 @@ AND    ( entity_id IS NULL OR entity_id <= 0 )
       ], $required);
     }
     elseif ($fieldName === 'contact_sub_type') {
-      $gId = $form->get('gid') ?:  $field['group_id'] ?? NULL;
+      $gId = $form->get('gid') ?: $field['group_id'] ?? NULL;
       if ($usedFor == 'onbehalf') {
         $profileType = 'Organization';
       }
@@ -1946,7 +1937,7 @@ AND    ( entity_id IS NULL OR entity_id <= 0 )
     }
     elseif (in_array($fieldName, CRM_Contact_BAO_Contact::$_greetingTypes)) {
       // Get contact type for greeting selector
-      $gId = $form->get('gid') ?:  $field['group_id'] ?? NULL;
+      $gId = $form->get('gid') ?: $field['group_id'] ?? NULL;
       $profileType = CRM_Core_BAO_UFField::getProfileType($gId, TRUE, FALSE, TRUE);
 
       if (!$profileType || in_array($profileType, ['Contact', 'Contribution', 'Participant', 'Membership'])) {
@@ -2538,8 +2529,7 @@ AND    ( entity_id IS NULL OR entity_id <= 0 )
   }
 
   /**
-   * make a copy of a profile, including
-   * all the fields in the profile
+   * @deprecated since 6.20 will be removed around 6.26
    *
    * @param int $id
    *   The profile id to copy.
@@ -2547,6 +2537,7 @@ AND    ( entity_id IS NULL OR entity_id <= 0 )
    * @return \CRM_Core_DAO
    */
   public static function copy($id) {
+    CRM_Core_Error::deprecatedFunctionWarning();
     $maxId = CRM_Core_DAO::singleValueQuery("SELECT max(id) FROM civicrm_uf_group");
 
     $title = ts('[Copy id %1]', [1 => $maxId + 1]);
@@ -2985,7 +2976,7 @@ AND    ( entity_id IS NULL OR entity_id <= 0 )
    * @deprecated in CiviCRM 6.6
    */
   public static function encodeGroupType($coreTypes, $subTypes, $delim = CRM_Core_DAO::VALUE_SEPARATOR) {
-    CRM_Core_Error::deprecatedFunctionWarning('no alternative');
+    CRM_Core_Error::deprecatedFunctionWarning();
     $groupTypeExpr = '';
     if ($coreTypes) {
       $groupTypeExpr .= implode(',', $coreTypes);
@@ -2996,6 +2987,100 @@ AND    ( entity_id IS NULL OR entity_id <= 0 )
       }
     }
     return $groupTypeExpr;
+  }
+
+  /**
+   * Extract group_type string into array format
+   *
+   * @param string $groupType
+   *
+   * @return array
+   */
+  public static function extractGroupTypes($groupType) {
+    $returnGroupTypes = [];
+    if (!$groupType) {
+      return $returnGroupTypes;
+    }
+
+    $groupTypeParts = explode(CRM_Core_DAO::VALUE_SEPARATOR, $groupType);
+    foreach (explode(',', $groupTypeParts[0]) as $type) {
+      $returnGroupTypes[$type] = $type;
+    }
+
+    if (!empty($groupTypeParts[1])) {
+      $pseudoSelectors = array_column(CRM_Core_BAO_CustomGroup::getExtendsEntityColumnIdOptions(), NULL, 'name');
+      $extendsOptions = array_column(CRM_Core_BAO_CustomGroup::getCustomGroupExtendsOptions(), NULL, 'id');
+
+      foreach (explode(',', $groupTypeParts[1]) as $typeValue) {
+        $groupTypeValues = $valueLabels = [];
+        $valueParts = explode(':', $typeValue);
+        $subType = $valueParts[0];
+        $typeName = NULL;
+
+        if (isset($pseudoSelectors[$subType])) {
+          $typeName = $pseudoSelectors[$subType]['extends'];
+          $options = CRM_Core_BAO_CustomGroup::getExtendsEntityColumnValueOptions(NULL, [
+            'values' => ['extends_entity_column_id' => $pseudoSelectors[$subType]['id']],
+            'check_permissions' => FALSE,
+          ]);
+          $valueLabels = array_column($options, 'label', 'id');
+        }
+        else {
+          $baseType = str_ends_with($subType, 'Type') ? substr($subType, 0, -4) : $subType;
+          if (isset($extendsOptions[$baseType])) {
+            $typeName = $baseType;
+            $options = CRM_Core_BAO_CustomGroup::getExtendsEntityColumnValueOptions(NULL, [
+              'values' => ['extends' => $typeName],
+              'check_permissions' => FALSE,
+            ]);
+            $valueLabels = array_column($options, 'label', 'id');
+          }
+        }
+
+        if ($typeName) {
+          foreach ($valueParts as $val) {
+            if (CRM_Utils_Rule::integer($val)) {
+              $groupTypeValues[$val] = $valueLabels[$val] ?? NULL;
+            }
+          }
+
+          if (!is_array($returnGroupTypes[$typeName] ?? NULL)) {
+            $returnGroupTypes[$typeName] = [];
+          }
+          $returnGroupTypes[$typeName][$subType] = $groupTypeValues;
+        }
+      }
+    }
+    return $returnGroupTypes;
+  }
+
+  /**
+   * Format 'group_type' field as an array of labels for display
+   *
+   * @param array $groupTypes
+   *   output from self::extractGroupTypes
+   * @return array
+   */
+  public static function formatGroupTypeLabels($groupTypes) {
+    $groupTypesStrings = [];
+    if (!empty($groupTypes)) {
+      $pseudoSelectors = array_column(CRM_Core_BAO_CustomGroup::getExtendsEntityColumnIdOptions(), 'label', 'name');
+      $extendsOptions = array_column(CRM_Core_BAO_CustomGroup::getCustomGroupExtendsOptions(), 'label', 'id');
+
+      foreach ($groupTypes as $groupType => $typeValues) {
+        if (is_array($typeValues)) {
+          foreach ($typeValues as $subType => $subTypeValues) {
+            $baseType = str_ends_with($subType, 'Type') ? substr($subType, 0, -4) : $subType;
+            $label = $pseudoSelectors[$subType] ?? $extendsOptions[$baseType] ?? $extendsOptions[$groupType] ?? $subType;
+            $groupTypesStrings[] = $label . ': ' . implode(', ', $subTypeValues);
+          }
+        }
+        else {
+          $groupTypesStrings[] = $groupType;
+        }
+      }
+    }
+    return $groupTypesStrings;
   }
 
   /**
@@ -3214,8 +3299,7 @@ SELECT  group_id
       }
     }
 
-    //since we don't have names, compare w/ label.
-    $mailingListGroupType = array_search('Mailing List', CRM_Core_OptionGroup::values('group_type'));
+    $mailingListGroupType = (string) CRM_Core_PseudoConstant::getKey('CRM_Contact_BAO_Group', 'group_type', 'Mailing List');
 
     //actual processing start.
     foreach ($params['group'] as $groupId => $isSelected) {
@@ -3229,7 +3313,7 @@ SELECT  group_id
         CRM_Core_DAO::getFieldValue('CRM_Contact_DAO_Group', $groupId, 'group_type', 'id')
       );
       //get only mailing type group and unset it from params
-      if (in_array($mailingListGroupType, $groupTypes) && !in_array($groupId, $contactGroups)) {
+      if (in_array($mailingListGroupType, $groupTypes, TRUE) && !in_array($groupId, $contactGroups)) {
         $subscribeGroupIds[$groupId] = $groupId;
         unset($params['group'][$groupId]);
       }

@@ -2,7 +2,6 @@
 
 namespace E2E\Core;
 
-use Civi\Core\Url;
 use Civi\Test\HttpTestTrait;
 
 /**
@@ -147,9 +146,12 @@ class PathUrlTest extends \CiviEndToEndTestCase {
     else {
       $this->assertEquals($front, $back, "On Drupal/Backdrop/Standalone, frontend and backend URLs should look the same.");
     }
-    // For purposes of this test, it doesn't matter if "current" is frontend or backend - as long as it's consistent.
-    // "current" should resolve consistently to whichever flavor matches the actual request context - it doesn't matter which, as long as it's one of the two.
-    $this->assertContains($current, [$front, $back], "Within E2E tests, current routing style should match either frontend or backend.");
+    if (CIVICRM_UF === 'WordPress') {
+      $this->assertEquals($current, $front, "On WordPress, current scheme (unusually) defaults to frontend.");
+    }
+    else {
+      $this->assertEquals($current, $back, "On most systems, current scheme defaults to backend.");
+    }
   }
 
   public function testUrl_DefaultUI(): void {
@@ -202,12 +204,12 @@ class PathUrlTest extends \CiviEndToEndTestCase {
 
     $parts = parse_url($url);
     parse_str($parts['query'], $queryParts);
-    $this->assertEquals('CiviCRM', $queryParts['page']);
-    $this->assertEquals('civicrm/contribute', $queryParts['q']);
-    $this->assertEquals('1', $queryParts['reset']);
+    $this->assertSame('CiviCRM', $queryParts['page']);
+    $this->assertSame('civicrm/contribute', $queryParts['q']);
+    $this->assertSame('1', $queryParts['reset']);
 
     // As an E2E test for wp-demo, this assertion is specifically valid for wp-demo.
-    $this->assertEquals('/wp-admin/admin.php', $parts['path']);
+    $this->assertSame('/wp-admin/admin.php', $parts['path']);
   }
 
 }

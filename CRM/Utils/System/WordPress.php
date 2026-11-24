@@ -46,12 +46,18 @@ class CRM_Utils_System_WordPress extends CRM_Utils_System_Base {
   }
 
   public function isFrontEndPage() {
-    // check to see if we are on the front end of WP.  Ensure function exists in case we are running cron via cli
-    if (function_exists('is_admin') && !is_admin()) {
-      return TRUE;
+    // check to see if we are definitively on the WP backend
+    // NOTE: function is not always defined on CLI / Civi-only boots
+    if (function_exists('is_admin') && is_admin()) {
+      return FALSE;
     }
 
     $path = CRM_Utils_System::currentPath() ?? '';
+
+    // AJAX and API endpoints accessed outside wp-admin are frontend requests
+    if (str_starts_with($path, 'civicrm/ajax/') || str_starts_with($path, 'civicrm/api/')) {
+      return TRUE;
+    }
 
     // Get the menu for above URL.
     $item = CRM_Core_Menu::get($path);
@@ -262,7 +268,7 @@ class CRM_Utils_System_WordPress extends CRM_Utils_System_Base {
         if (stripos($crumbs['url'], 'id%%')) {
           $args = ['cid', 'mid'];
           foreach ($args as $a) {
-            $val = CRM_Utils_Request::retrieve($a, 'Positive', CRM_Core_DAO::$_nullObject,
+            $val = CRM_Utils_Request::retrieve($a, 'Positive', NULL,
               FALSE, NULL, $_GET
             );
             if ($val) {
@@ -1317,9 +1323,7 @@ class CRM_Utils_System_WordPress extends CRM_Utils_System_Base {
   public function sendResponse(\Psr\Http\Message\ResponseInterface $response) {
     // use WordPress function status_header to ensure 404 response is sent
     status_header($response->getStatusCode());
-    foreach ($response->getHeaders() as $name => $values) {
-      CRM_Utils_System::setHttpHeader($name, implode(', ', (array) $values));
-    }
+    $this->sendResponseHeaders($response);
     echo $response->getBody();
     CRM_Utils_System::civiExit();
   }
@@ -1375,6 +1379,36 @@ class CRM_Utils_System_WordPress extends CRM_Utils_System_Base {
    */
   public function getRoleNames() {
     return wp_roles()->role_names;
+  }
+
+  /**
+   * @inheritDoc
+   */
+  public function addUfRole(int $ufID, string $role): bool {
+    if (!wp_roles()->is_role($role)) {
+      return FALSE;
+    }
+    $user = get_userdata($ufID);
+    if (!$user) {
+      return FALSE;
+    }
+    $user->add_role($role);
+    return TRUE;
+  }
+
+  /**
+   * @inheritDoc
+   */
+  public function removeUfRole(int $ufID, string $role): bool {
+    if (!wp_roles()->is_role($role)) {
+      return FALSE;
+    }
+    $user = get_userdata($ufID);
+    if (!$user) {
+      return FALSE;
+    }
+    $user->remove_role($role);
+    return TRUE;
   }
 
   /**

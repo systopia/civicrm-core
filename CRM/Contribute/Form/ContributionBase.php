@@ -650,7 +650,6 @@ class CRM_Contribute_Form_ContributionBase extends CRM_Core_Form {
    */
   public function setLineItems($lineItems): void {
     $this->order->setLineItems($lineItems);
-    $this->set('_lineItem', $lineItems);
   }
 
   /**
@@ -1087,7 +1086,7 @@ class CRM_Contribute_Form_ContributionBase extends CRM_Core_Form {
         if ($selectedProductID === $product['id']) {
           if ($selectedOption) {
             // Assign the selected option to the page for display.
-            $product['options'] = ts('Selected Option') . ': ' . $selectedOption;
+            $product['options'] = ts('Selected Option: %1', [1 => $selectedOption]);
           }
           else {
             // No options, but make it a string to avoid blowing up the template
@@ -1451,6 +1450,27 @@ class CRM_Contribute_Form_ContributionBase extends CRM_Core_Form {
   }
 
   /**
+   * Bounce if the page supports separate contribution/membership payments but the
+   * currently-selected processor can't actually process more than one payment at once.
+   *
+   * Only contribution pages have a membership block, so this lives here rather than in
+   * the payment-processor setup code shared with event registration and the backoffice
+   * payment form.
+   *
+   * @throws \CRM_Core_Exception
+   */
+  protected function validateSeparateMembershipPaymentSupport(): void {
+    if (!empty($this->getMembershipBlock()['is_separate_payment'])
+      && $this->getPaymentProcessorObject()
+      && !$this->getPaymentProcessorObject()->supports('MultipleConcurrentPayments')
+    ) {
+      CRM_Core_Error::statusBounce(ts('This contribution page is configured to support separate contribution and membership payments. This %1 plugin does not currently support multiple simultaneous payments, or the option to "Execute real-time monetary transactions" is disabled. Please contact the site administrator and notify them of this error',
+        [1 => $this->getPaymentProcessorValue('frontend_title')]
+      ));
+    }
+  }
+
+  /**
    * Is a (non-quick-config) membership price set in use.
    *
    * @return bool
@@ -1688,7 +1708,7 @@ class CRM_Contribute_Form_ContributionBase extends CRM_Core_Form {
             // CRM-14051 - membership_type.relationship_type_id is a CTRL-A padded string w one or more ID values.
             // Convert to comma separated list.
             $inheritedRelTypes = implode(',', CRM_Utils_Array::explodePadded($membershipType->relationship_type_id) ?? []);
-            $permContacts = CRM_Contact_BAO_Relationship::getPermissionedContacts($this->getAuthenticatedContactID(), $membershipType->relationship_type_id);
+            $permContacts = CRM_Contact_BAO_Relationship::getPermissionedContacts($this->getAuthenticatedContactID(), $inheritedRelTypes);
             if (array_key_exists($membership->contact_id, $permContacts)) {
               $this->_membershipContactID = $membership->contact_id;
               $validMembership = TRUE;
@@ -1762,7 +1782,7 @@ class CRM_Contribute_Form_ContributionBase extends CRM_Core_Form {
    * @throws CRM_Core_Exception
    */
   protected function getMembershipType($membershipTypeID): array {
-    return $this->getMembershipTypes()[$membershipTypeID];
+    return $this->getMembershipTypes()[$membershipTypeID] ?? [];
   }
 
   /**

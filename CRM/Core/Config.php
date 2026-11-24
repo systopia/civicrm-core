@@ -152,7 +152,7 @@ class CRM_Core_Config extends CRM_Core_Config_MagicMerge {
     }
     if ($value & 2) {
       // clean upload dir
-      CRM_Utils_File::cleanDir($this->uploadDir);
+      CRM_Utils_File::cleanDir($this->uploadDir, $rmdir, FALSE);
       CRM_Utils_File::createDir($this->uploadDir);
     }
 
@@ -453,42 +453,6 @@ class CRM_Core_Config extends CRM_Core_Config_MagicMerge {
    */
   public static function isEnabledBackOfficeCreditCardPayments() {
     return CRM_Financial_BAO_PaymentProcessor::hasPaymentProcessorSupporting(['BackOffice']);
-  }
-
-  /**
-   * @deprecated
-   */
-  public function addressSequence() {
-    CRM_Core_Error::deprecatedFunctionWarning('CRM_Utils_Address::sequence(Civi::settings()->get(\'address_format\')');
-    return CRM_Utils_Address::sequence(Civi::settings()->get('address_format'));
-  }
-
-  /**
-   * @deprecated
-   */
-  public function defaultContactCountry() {
-    CRM_Core_Error::deprecatedFunctionWarning('CRM_Core_BAO_Country::defaultContactCountry');
-    return CRM_Core_BAO_Country::defaultContactCountry();
-  }
-
-  /**
-   * @deprecated
-   */
-  public function defaultContactCountryName() {
-    CRM_Core_Error::deprecatedFunctionWarning('CRM_Core_BAO_Country::defaultContactCountryName');
-    return CRM_Core_BAO_Country::defaultContactCountryName();
-  }
-
-  /**
-   * @deprecated
-   *
-   * @param string $defaultCurrency
-   *
-   * @return string
-   */
-  public function defaultCurrencySymbol($defaultCurrency = NULL) {
-    CRM_Core_Error::deprecatedFunctionWarning('CRM_Core_BAO_Country::defaultCurrencySymbol');
-    return CRM_Core_BAO_Country::defaultCurrencySymbol($defaultCurrency);
   }
 
   /**
